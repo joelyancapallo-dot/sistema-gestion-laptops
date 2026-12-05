@@ -263,14 +263,17 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_laptops_reserva_expira ON laptops(reserva_expira_at);
 
       -- Migraciones para Control Manual de Periodo (Prórroga) y Congelamiento Contable Inmutable
-      ALTER TABLE ventas ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(7);
+      ALTER TABLE ventas ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(25);
+      ALTER TABLE ventas ALTER COLUMN periodo_contable TYPE VARCHAR(25);
       UPDATE ventas SET periodo_contable = TO_CHAR(fecha_venta, 'YYYY-MM') WHERE periodo_contable IS NULL;
       CREATE INDEX IF NOT EXISTS idx_ventas_periodo ON ventas(periodo_contable);
 
-      ALTER TABLE gastos_operativos ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(7);
+      ALTER TABLE gastos_operativos ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(25);
+      ALTER TABLE gastos_operativos ALTER COLUMN periodo_contable TYPE VARCHAR(25);
       UPDATE gastos_operativos SET periodo_contable = TO_CHAR(fecha, 'YYYY-MM') WHERE periodo_contable IS NULL;
       CREATE INDEX IF NOT EXISTS idx_gastos_periodo ON gastos_operativos(periodo_contable);
 
+      ALTER TABLE periodos_cierre ALTER COLUMN mes_anio TYPE VARCHAR(25);
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS notas TEXT;
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS resumen_json JSONB;
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS top_productos_json JSONB;

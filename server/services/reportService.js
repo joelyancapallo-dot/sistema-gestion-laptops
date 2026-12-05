@@ -126,11 +126,12 @@ class ReportService {
       : null;
 
     // 5. Promedio diario de ventas (días transcurridos o días del mes)
-    const [yearStr, monthStr] = targetMonth.split('-');
+    const baseMonthPrefix = targetMonth.slice(0, 7);
+    const [yearStr, monthStr] = baseMonthPrefix.split('-');
     const daysInMonth = new Date(parseInt(yearStr, 10), parseInt(monthStr, 10), 0).getDate();
     const currentCalMonth = PeriodService.getCurrentCalendarMonth();
     const now = new Date();
-    const isCurrentMonth = targetMonth === currentCalMonth;
+    const isCurrentMonth = baseMonthPrefix === currentCalMonth;
     const daysToCount = isCurrentMonth ? Math.max(1, now.getDate()) : daysInMonth;
     const promedioDiarioVentas = totalLaptops > 0 ? (totalLaptops / daysToCount).toFixed(2) : '0.00';
 
@@ -141,7 +142,7 @@ class ReportService {
     // 7. Gráfico: Evolución diaria de ventas en el periodo (incluye días de prórroga si los hay)
     const dailyMap = {};
     for (let d = 1; d <= daysToCount; d++) {
-      const dayKey = `${targetMonth}-${String(d).padStart(2, '0')}`;
+      const dayKey = `${baseMonthPrefix}-${String(d).padStart(2, '0')}`;
       dailyMap[dayKey] = { fecha: dayKey, dia: d, unidades: 0, totalSoles: 0, ganancia: 0 };
     }
 
@@ -407,7 +408,7 @@ class ReportService {
     `);
 
     // Calcular mes anterior para crecimiento MoM
-    const [year, month] = targetPeriod.split('-').map(Number);
+    const [year, month] = targetPeriod.slice(0, 7).split('-').map(Number);
     const prevDate = new Date(year, month - 2, 1);
     const prevPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
     const prevMetrics = await this.getDashboardMetrics(prevPeriod);

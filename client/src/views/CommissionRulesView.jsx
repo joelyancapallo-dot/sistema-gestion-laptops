@@ -29,6 +29,7 @@ export function CommissionRulesView({
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [closeNotes, setCloseNotes] = useState('');
   const [closeSummary, setCloseSummary] = useState(null);
+  const [resetSameMonth, setResetSameMonth] = useState(true);
 
   // Detalle inmutable de un periodo histórico cerrado
   const [selectedHistoryPeriod, setSelectedHistoryPeriod] = useState(null);
@@ -183,6 +184,7 @@ export function CommissionRulesView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error obteniendo resumen del periodo');
       setCloseSummary(data);
+      setResetSameMonth(currentMonth >= realCalendarMonth);
       setCloseNotes('');
       setShowCloseModal(true);
     } catch (err) {
@@ -191,7 +193,11 @@ export function CommissionRulesView({
   };
 
   const handleConfirmClosePeriod = async () => {
-    if (!confirm(`¿Estás 100% seguro de cerrar el periodo ${getMonthName(currentMonth)} (${currentMonth})?\n\n• Se realizará un congelamiento contable inmutable.\n• No se podrán agregar, editar ni eliminar ventas o gastos de este periodo.\n• El sistema avanzará al siguiente periodo comercial con las metas reiniciadas en cero.`)) {
+    const confirmMsg = resetSameMonth
+      ? `¿Estás 100% seguro de cerrar caja y reiniciar ${getMonthName(currentMonth)} (${currentMonth}) desde cero?\n\n• Las ventas, comisiones y gastos acumulados hasta hoy se congelarán como un corte histórico inmutable.\n• Nadie podrá editar ni borrar esas ventas selladas.\n• ${getMonthName(currentMonth)} volverá a 0 unidades y S/ 0.00 en el Panel Principal, Ranking y Vendedores.`
+      : `¿Estás 100% seguro de cerrar definitivamente el periodo ${getMonthName(currentMonth)} (${currentMonth})?\n\n• Se realizará un congelamiento contable inmutable.\n• No se podrán agregar, editar ni eliminar ventas o gastos de este periodo.\n• El sistema avanzará al siguiente mes comercial con las metas reiniciadas en cero.`;
+
+    if (!confirm(confirmMsg)) {
       return;
     }
 
@@ -204,8 +210,11 @@ export function CommissionRulesView({
         body: JSON.stringify({
           monthYear: currentMonth,
           periodo: currentMonth,
+          reiniciarMismoMes: resetSameMonth,
           usuario_id: currentUser?.id,
-          notas: closeNotes || `Cierre mensual ejecutado por ${currentUser?.nombre || 'Administrador'}`
+          notas: closeNotes || (resetSameMonth
+            ? `Cierre de caja y reinicio mensual ejecutado por ${currentUser?.nombre || 'Administrador'}`
+            : `Cierre mensual ejecutado por ${currentUser?.nombre || 'Administrador'}`)
         })
       });
 
@@ -708,6 +717,49 @@ export function CommissionRulesView({
               </div>
             )}
 
+            {/* Modalidad de cierre */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                ¿Qué deseas hacer al sellar estas ventas?
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setResetSameMonth(true)}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    resetSameMonth
+                      ? 'border-blue-600 bg-blue-50/80 ring-2 ring-blue-500/20'
+                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  }`}
+                >
+                  <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                    <span>Cerrar caja y reiniciar este mes</span>
+                    {resetSameMonth && <CheckCircle2 className="w-4 h-4 text-blue-600 flex-shrink-0" />}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                    Congela lo vendido hasta hoy en el historial como un corte de caja y reinicia <strong>{getMonthName(currentMonth)}</strong> en <strong>0</strong>.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetSameMonth(false)}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    !resetSameMonth
+                      ? 'border-rose-600 bg-rose-50/80 ring-2 ring-rose-500/20'
+                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  }`}
+                >
+                  <div className="font-bold text-slate-800 flex items-center justify-between gap-2">
+                    <span>Cerrar mes y pasar al siguiente</span>
+                    {!resetSameMonth && <CheckCircle2 className="w-4 h-4 text-rose-600 flex-shrink-0" />}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                    Cierra <strong>{getMonthName(currentMonth)}</strong> de forma definitiva y avanza el periodo activo al mes siguiente.
+                  </p>
+                </button>
+              </div>
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Notas u Observaciones del Cierre (Opcional):
@@ -724,7 +776,15 @@ export function CommissionRulesView({
             <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex items-start gap-2 text-xs text-amber-800">
               <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
               <span>
-                Esta acción es <strong>irreversible e inmutable</strong>: sella las ventas, gastos y comisiones de <strong>{currentMonth}</strong> para que nadie pueda alterarlos y da inicio al siguiente periodo comercial.
+                {resetSameMonth ? (
+                  <>
+                    Esta acción es <strong>irreversible e inmutable</strong>: sella las ventas, gastos y comisiones actuales de <strong>{currentMonth}</strong> como corte de caja y deja <strong>{getMonthName(currentMonth)}</strong> reiniciado en cero.
+                  </>
+                ) : (
+                  <>
+                    Esta acción es <strong>irreversible e inmutable</strong>: sella las ventas, gastos y comisiones de <strong>{currentMonth}</strong> para que nadie pueda alterarlos y da inicio al siguiente periodo comercial.
+                  </>
+                )}
               </span>
             </div>
 

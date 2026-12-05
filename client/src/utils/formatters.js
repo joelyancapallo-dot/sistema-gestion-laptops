@@ -95,12 +95,14 @@ export function formatDateTime(dateStr) {
 }
 
 /**
- * Retorna el nombre en español del mes a partir de YYYY-MM
+ * Retorna el nombre en español del mes a partir de YYYY-MM (o YYYY-MM#N para cortes de caja)
  */
 export function getMonthName(yearMonthStr) {
   if (!yearMonthStr) return '';
-  const [year, month] = yearMonthStr.split('-');
+  const [baseYm, cutNum] = String(yearMonthStr).split('#');
+  const [year, month] = baseYm.split('-');
   const date = new Date(parseInt(year, 10), parseInt(month, 10) - 1, 1);
   const monthName = date.toLocaleDateString('es-PE', { month: 'long' });
-  return `${monthName.charAt(0).toUpperCase() + monthName.slice(1)} ${year}`;
+  const label = `${monthName.charAt(0).toUpperCase() + monthName.slice(1)} ${year}`;
+  return cutNum ? `${label} (Corte ${cutNum})` : label;
 }

@@ -133,15 +133,34 @@ router.post('/close-period', async (req, res) => {
     const targetMonth = (requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod))
       ? requestedPeriod
       : currentActive;
+    const reiniciarMismoMes = Boolean(req.body.reiniciarMismoMes);
     const notas = req.body.notas ? String(req.body.notas).trim() : null;
     const cerrado_por = req.user.id;
     const cerrado_por_nombre = req.user.nombre || 'Administrador';
 
-    // Verificar si ya está cerrado
-    const checkRes = await client.query('SELECT id FROM periodos_cierre WHERE mes_anio = $1', [targetMonth]);
-    if (checkRes.rows.length > 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: `El periodo ${targetMonth} ya ha sido cerrado y sellado previamente.` });
+    let storagePeriodKey = targetMonth;
+    if (reiniciarMismoMes) {
+      const cutsRes = await client.query(
+        'SELECT mes_anio FROM periodos_cierre WHERE mes_anio = $1 OR mes_anio LIKE $2',
+        [targetMonth, `${targetMonth}#%`]
+      );
+      let maxCut = 0;
+      for (const r of cutsRes.rows) {
+        const match = String(r.mes_anio).match(/#(\d+)$/);
+        if (match) {
+          maxCut = Math.max(maxCut, parseInt(match[1], 10));
+        } else if (r.mes_anio === targetMonth) {
+          maxCut = Math.max(maxCut, 1);
+        }
+      }
+      storagePeriodKey = `${targetMonth}#${maxCut + 1}`;
+    } else {
+      // Verificar si ya está cerrado definitivamente
+      const checkRes = await client.query('SELECT id FROM periodos_cierre WHERE mes_anio = $1', [targetMonth]);
+      if (checkRes.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `El periodo ${targetMonth} ya ha sido cerrado y sellado previamente.` });
+      }
     }
 
     // Obtener reglas activas actuales para el snapshot histórico inmutable
@@ -250,8 +269,26 @@ router.post('/close-period', async (req, res) => {
       totalGananciaBase: Math.round(totalGananciaBase * 100) / 100,
       costoTotalEquipos: Math.round((totalCostoAdquisicion + totalGastosAdquisicion) * 100) / 100,
       cerradoManualmente: true,
+      reinicioMismoMes: reiniciarMismoMes,
+      periodoComercialBase: targetMonth,
       fueProrroga: targetMonth < PeriodService.getCurrentCalendarMonth()
     };
+
+    // Si es corte de caja dentro del mismo mes, reasignar ventas y gastos actuales al código del corte (ej. 2026-12#1)
+    // para que permanezcan inmutables y el mes abierto quede inmediatamente reiniciado en cero.
+    if (reiniciarMismoMes) {
+      await client.query(`
+        UPDATE ventas
+        SET periodo_contable = $1, updated_at = CURRENT_TIMESTAMP
+        WHERE COALESCE(periodo_contable, TO_CHAR(fecha_venta, 'YYYY-MM')) = $2;
+      `, [storagePeriodKey, targetMonth]);
+
+      await client.query(`
+        UPDATE gastos_operativos
+        SET periodo_contable = $1
+        WHERE COALESCE(periodo_contable, TO_CHAR(fecha, 'YYYY-MM')) = $2;
+      `, [storagePeriodKey, targetMonth]);
+    }
 
     // Guardar cierre con snapshot JSON inmutable
     const insertRes = await client.query(`
@@ -264,7 +301,7 @@ router.post('/close-period', async (req, res) => {
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'cerrado')
       RETURNING *;
     `, [
-      targetMonth,
+      storagePeriodKey,
       totalLaptops,
       Math.round(totalVentas * 100) / 100,
       Math.round(totalComisiones * 100) / 100,
@@ -280,16 +317,21 @@ router.post('/close-period', async (req, res) => {
       cerrado_por_nombre
     ]);
 
-    // Avanzar el periodo comercial activo manualmente al siguiente mes disponible (reinicia metas para el nuevo mes)
-    const closedRowsRes = await client.query('SELECT mes_anio FROM periodos_cierre');
-    const closedSet = new Set(closedRowsRes.rows.map(r => r.mes_anio));
+    // Si se reinició el mismo mes, mantener targetMonth como periodo activo (ahora vacío en 0).
+    // Si es cierre definitivo del mes, avanzar manualmente al siguiente mes disponible.
     let nextActivePeriod = currentActive;
-    if (targetMonth === currentActive || nextActivePeriod <= targetMonth) {
-      let candidate = PeriodService.getNextMonth(targetMonth);
-      while (closedSet.has(candidate)) {
-        candidate = PeriodService.getNextMonth(candidate);
+    if (reiniciarMismoMes) {
+      nextActivePeriod = await PeriodService.setActivePeriod(targetMonth, client);
+    } else {
+      const closedRowsRes = await client.query('SELECT mes_anio FROM periodos_cierre');
+      const closedSet = new Set(closedRowsRes.rows.map(r => r.mes_anio));
+      if (targetMonth === currentActive || nextActivePeriod <= targetMonth) {
+        let candidate = PeriodService.getNextMonth(targetMonth);
+        while (closedSet.has(candidate)) {
+          candidate = PeriodService.getNextMonth(candidate);
+        }
+        nextActivePeriod = await PeriodService.setActivePeriod(candidate, client);
       }
-      nextActivePeriod = await PeriodService.setActivePeriod(candidate, client);
     }
 
     // Auditoría
@@ -300,7 +342,9 @@ router.post('/close-period', async (req, res) => {
       cerrado_por || 1,
       insertRes.rows[0].id,
       JSON.stringify({
-        mes: targetMonth,
+        mes: storagePeriodKey,
+        periodoBase: targetMonth,
+        reiniciarMismoMes,
         nextActivePeriod,
         totalLaptops,
         totalComisiones,
@@ -313,9 +357,12 @@ router.post('/close-period', async (req, res) => {
     await client.query('COMMIT');
     res.json({
       success: true,
-      message: `Periodo ${targetMonth} cerrado y sellado de forma inmutable. El nuevo periodo activo es ${nextActivePeriod}.`,
+      message: reiniciarMismoMes
+        ? `Caja cerrada (${storagePeriodKey}) de forma inmutable. El mes ${targetMonth} ha sido reiniciado en cero.`
+        : `Periodo ${targetMonth} cerrado y sellado de forma inmutable. El nuevo periodo activo es ${nextActivePeriod}.`,
       periodo: insertRes.rows[0],
-      nextActivePeriod
+      nextActivePeriod,
+      reiniciarMismoMes
     });
   } catch (err) {
     await client.query('ROLLBACK');
