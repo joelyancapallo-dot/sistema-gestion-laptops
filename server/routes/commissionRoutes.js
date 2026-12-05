@@ -140,6 +140,14 @@ router.post('/close-period', async (req, res) => {
 
     let storagePeriodKey = targetMonth;
     if (reiniciarMismoMes) {
+      // Un mes con cierre definitivo está sellado: reiniciarlo movería sus
+      // ventas fuera del cierre y devolvería el periodo activo a un mes cerrado.
+      const selladoRes = await client.query('SELECT id FROM periodos_cierre WHERE mes_anio = $1', [targetMonth]);
+      if (selladoRes.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: `El periodo ${targetMonth} ya fue cerrado y sellado definitivamente: no se puede reiniciar.` });
+      }
+
       const cutsRes = await client.query(
         'SELECT mes_anio FROM periodos_cierre WHERE mes_anio = $1 OR mes_anio LIKE $2',
         [targetMonth, `${targetMonth}#%`]
