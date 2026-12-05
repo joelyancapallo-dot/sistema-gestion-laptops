@@ -10,7 +10,8 @@ import {
   Users, 
   Calendar,
   AlertTriangle,
-  CheckCircle2
+  CheckCircle2,
+  Tag
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -36,6 +37,8 @@ export default function DashboardView({ metrics, onGoToTab }) {
 
   const {
     monthYear,
+    isClosed,
+    isProrroga,
     totalLaptops,
     totalVentasSoles,
     gananciaBrutaBaseNegocio,
@@ -58,25 +61,43 @@ export default function DashboardView({ metrics, onGoToTab }) {
       {/* Encabezado del Dashboard */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
         <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-            Panel de Control Comercial
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+              Panel de Control Comercial
+            </h1>
+            {isClosed ? (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-900 text-emerald-300 border border-slate-700">
+                🔒 Sellado (Inmutable)
+              </span>
+            ) : isProrroga ? (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                🟠 Abierto en Prórroga
+              </span>
+            ) : null}
+          </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
             Métricas de ventas, comisiones retroactivas y rentabilidad real de <span className="font-semibold text-blue-600">{getMonthName(monthYear)}</span>
           </p>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => onGoToTab('ventas')}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-sm transition-colors flex items-center space-x-1.5"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-sm transition-colors flex items-center space-x-1.5 cursor-pointer"
           >
             <Laptop className="w-4 h-4" />
             <span>Nueva Venta</span>
           </button>
           <button
+            onClick={() => onGoToTab('liquidaciones-crear')}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold shadow-sm transition-colors flex items-center space-x-1.5 cursor-pointer"
+          >
+            <Tag className="w-4 h-4" />
+            <span>Crear liquidación</span>
+          </button>
+          <button
             onClick={() => onGoToTab('rentabilidad')}
-            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors flex items-center space-x-1.5"
+            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors flex items-center space-x-1.5 cursor-pointer"
           >
             <TrendingUp className="w-4 h-4 text-emerald-600" />
             <span>Ver Rentabilidad</span>

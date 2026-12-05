@@ -110,6 +110,11 @@ export default function VendorPortalView({
           </div>
 
           <div className="flex items-center space-x-2">
+            {vendorMetrics.isClosed && (
+              <span className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-emerald-300 text-xs font-bold">
+                🔒 Periodo Sellado
+              </span>
+            )}
             <div className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center space-x-1.5 ${
               isRetroactiveActive 
                 ? 'bg-purple-50 text-purple-700 border-purple-200' 

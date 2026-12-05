@@ -1,14 +1,18 @@
 const db = require('../db');
 const CommissionService = require('./commissionService');
+const PeriodService = require('./periodService');
 
 class ReportService {
   /**
-   * Métricas en tiempo real para el Panel Principal (Dashboard)
+   * Métricas en tiempo real (o congeladas si el periodo ya fue cerrado) para el Panel Principal
    */
   static async getDashboardMetrics(monthYear) {
-    const targetMonth = monthYear || new Date().toISOString().slice(0, 7);
+    const activePeriod = await PeriodService.getActivePeriod();
+    const targetMonth = monthYear || activePeriod;
+    const closedPeriod = await PeriodService.getClosedPeriod(targetMonth);
+    const isProrroga = !closedPeriod && targetMonth < PeriodService.getCurrentCalendarMonth();
 
-    // 1. Obtener todas las ventas válidas del mes
+    // 1. Obtener todas las ventas válidas del periodo contable
     const salesRes = await db.query(`
       SELECT 
         v.*,
@@ -18,13 +22,13 @@ class ReportService {
       FROM ventas v
       JOIN laptops l ON v.laptop_id = l.id
       JOIN usuarios u ON v.vendedor_id = u.id
-      WHERE TO_CHAR(v.fecha_venta, 'YYYY-MM') = $1
+      WHERE COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) = $1
         AND v.estado IN ('pagada', 'entregada')
-      ORDER BY v.fecha_venta ASC;
+      ORDER BY v.fecha_venta ASC, v.id ASC;
     `, [targetMonth]);
 
     const sales = salesRes.rows;
-    const totalLaptops = sales.length;
+    let totalLaptops = sales.length;
 
     let totalVentasSoles = 0;
     let totalCostoAdquisicion = 0;
@@ -40,30 +44,79 @@ class ReportService {
       totalGananciaBaseNegocio += parseFloat(s.ganancia_base_negocio || 0);
     }
 
-    // 2. Calcular comisiones retroactivas individuales por vendedor
-    const vendorsRes = await db.query(`
-      SELECT id, nombre, email, meta_mensual_unidades 
-      FROM usuarios 
-      WHERE rol = 'vendedor' AND activo = TRUE;
-    `);
-
+    // 2. Comisiones y desempeño por vendedor (congelado si cerrado; vivo si abierto)
     let totalComisionesAcumuladas = 0;
-    const vendorPerformances = [];
+    let vendorPerformances = [];
+    let otrosGastosOperativos = 0;
+    let gananciaRestanteNegocio = 0;
 
-    for (const vendor of vendorsRes.rows) {
-      const vendorMetrics = await CommissionService.getVendorMonthlyMetrics(vendor.id, targetMonth);
-      totalComisionesAcumuladas += vendorMetrics.totalCommission;
-      vendorPerformances.push({
-        id: vendor.id,
-        nombre: vendor.nombre,
-        unidades: vendorMetrics.totalUnits,
-        totalVentas: vendorMetrics.totalSalesAmount,
-        comisiones: vendorMetrics.totalCommission,
-        diferencias: vendorMetrics.totalNegotiationDiff,
-        ingresoTotal: vendorMetrics.totalVendorIncome,
-        meta: vendor.meta_mensual_unidades || 25,
-        cumplimiento: Math.min(100, Math.round((vendorMetrics.totalUnits / (vendor.meta_mensual_unidades || 25)) * 100))
-      });
+    if (closedPeriod) {
+      totalLaptops = parseInt(closedPeriod.total_laptops ?? totalLaptops, 10);
+      totalVentasSoles = parseFloat(closedPeriod.total_ventas ?? totalVentasSoles);
+      totalComisionesAcumuladas = parseFloat(closedPeriod.total_comisiones ?? 0);
+      totalDiferenciasVendedores = parseFloat(closedPeriod.total_diferencias ?? totalDiferenciasVendedores);
+      otrosGastosOperativos = parseFloat(closedPeriod.gastos_operativos ?? 0);
+      gananciaRestanteNegocio = parseFloat(closedPeriod.ganancia_neta ?? 0);
+
+      const resumenJson = closedPeriod.resumen_json || {};
+      if (resumenJson.totalCostoAdquisicion !== undefined) {
+        totalCostoAdquisicion = parseFloat(resumenJson.totalCostoAdquisicion);
+      }
+      if (resumenJson.totalGastosAdquisicion !== undefined) {
+        totalGastosAdquisicion = parseFloat(resumenJson.totalGastosAdquisicion);
+      }
+      if (resumenJson.totalGananciaBase !== undefined) {
+        totalGananciaBaseNegocio = parseFloat(resumenJson.totalGananciaBase);
+      }
+
+      const frozenVendors = Array.isArray(closedPeriod.liquidaciones_vendedores_json)
+        ? closedPeriod.liquidaciones_vendedores_json
+        : [];
+      vendorPerformances = frozenVendors.map(v => ({
+        id: v.vendedorId,
+        nombre: v.nombre,
+        unidades: parseInt(v.laptopsVendidas || 0, 10),
+        totalVentas: parseFloat(v.totalVendido || 0),
+        comisiones: parseFloat(v.comisionLiquidada || 0),
+        diferencias: parseFloat(v.diferenciasNegociacion || 0),
+        ingresoTotal: parseFloat(v.totalLiquidado || 0),
+        meta: v.meta || 25,
+        cumplimiento: Math.min(100, Math.round(((parseInt(v.laptopsVendidas || 0, 10)) / (v.meta || 25)) * 100))
+      }));
+    } else {
+      const vendorsRes = await db.query(`
+        SELECT id, nombre, email, meta_mensual_unidades 
+        FROM usuarios 
+        WHERE rol = 'vendedor' AND activo = TRUE;
+      `);
+
+      for (const vendor of vendorsRes.rows) {
+        const vendorMetrics = await CommissionService.getVendorMonthlyMetrics(vendor.id, targetMonth);
+        totalComisionesAcumuladas += vendorMetrics.totalCommission;
+        vendorPerformances.push({
+          id: vendor.id,
+          nombre: vendor.nombre,
+          unidades: vendorMetrics.totalUnits,
+          totalVentas: vendorMetrics.totalSalesAmount,
+          comisiones: vendorMetrics.totalCommission,
+          diferencias: vendorMetrics.totalNegotiationDiff,
+          ingresoTotal: vendorMetrics.totalVendorIncome,
+          meta: vendor.meta_mensual_unidades || 25,
+          cumplimiento: Math.min(100, Math.round((vendorMetrics.totalUnits / (vendor.meta_mensual_unidades || 25)) * 100))
+        });
+      }
+
+      // 3. Gastos operativos del periodo (alquiler, luz, etc.)
+      const gastosRes = await db.query(`
+        SELECT COALESCE(SUM(monto), 0) as total_gastos 
+        FROM gastos_operativos 
+        WHERE COALESCE(periodo_contable, TO_CHAR(fecha, 'YYYY-MM')) = $1;
+      `, [targetMonth]);
+
+      otrosGastosOperativos = parseFloat(gastosRes.rows[0].total_gastos || 0);
+
+      // 4. Utilidad restante real del negocio
+      gananciaRestanteNegocio = Math.round((totalGananciaBaseNegocio - totalComisionesAcumuladas - otrosGastosOperativos) * 100) / 100;
     }
 
     // Ordenar vendedores por unidades vendidas para determinar el Top Vendedor
@@ -72,24 +125,12 @@ class ReportService {
       ? vendorPerformances[0] 
       : null;
 
-    // 3. Gastos operativos del mes (alquiler, luz, etc.)
-    const gastosRes = await db.query(`
-      SELECT COALESCE(SUM(monto), 0) as total_gastos 
-      FROM gastos_operativos 
-      WHERE TO_CHAR(fecha, 'YYYY-MM') = $1;
-    `, [targetMonth]);
-
-    const otrosGastosOperativos = parseFloat(gastosRes.rows[0].total_gastos || 0);
-
-    // 4. Utilidad restante real del negocio
-    // Ganancia Base del Negocio (-) Comisiones pagadas (-) Otros Gastos Operativos
-    const gananciaRestanteNegocio = Math.round((totalGananciaBaseNegocio - totalComisionesAcumuladas - otrosGastosOperativos) * 100) / 100;
-
     // 5. Promedio diario de ventas (días transcurridos o días del mes)
     const [yearStr, monthStr] = targetMonth.split('-');
     const daysInMonth = new Date(parseInt(yearStr, 10), parseInt(monthStr, 10), 0).getDate();
+    const currentCalMonth = PeriodService.getCurrentCalendarMonth();
     const now = new Date();
-    const isCurrentMonth = targetMonth === now.toISOString().slice(0, 7);
+    const isCurrentMonth = targetMonth === currentCalMonth;
     const daysToCount = isCurrentMonth ? Math.max(1, now.getDate()) : daysInMonth;
     const promedioDiarioVentas = totalLaptops > 0 ? (totalLaptops / daysToCount).toFixed(2) : '0.00';
 
@@ -97,7 +138,7 @@ class ReportService {
     const metaGlobalLaptops = 50;
     const porcentajeCumplimientoMeta = Math.min(100, Math.round((totalLaptops / metaGlobalLaptops) * 100));
 
-    // 7. Gráfico: Evolución diaria de ventas en el mes
+    // 7. Gráfico: Evolución diaria de ventas en el periodo (incluye días de prórroga si los hay)
     const dailyMap = {};
     for (let d = 1; d <= daysToCount; d++) {
       const dayKey = `${targetMonth}-${String(d).padStart(2, '0')}`;
@@ -105,18 +146,33 @@ class ReportService {
     }
 
     for (const s of sales) {
-      const dKey = new Date(s.fecha_venta).toISOString().slice(0, 10);
-      if (dailyMap[dKey]) {
-        dailyMap[dKey].unidades += 1;
-        dailyMap[dKey].totalSoles += parseFloat(s.precio_venta_final || 0);
-        dailyMap[dKey].ganancia += parseFloat(s.ganancia_base_negocio || 0);
+      const dKey = typeof s.fecha_venta === 'string'
+        ? s.fecha_venta.slice(0, 10)
+        : new Date(s.fecha_venta).toISOString().slice(0, 10);
+      if (!dailyMap[dKey]) {
+        dailyMap[dKey] = {
+          fecha: dKey,
+          dia: `${dKey.slice(8, 10)}/${dKey.slice(5, 7)}`,
+          unidades: 0,
+          totalSoles: 0,
+          ganancia: 0
+        };
       }
+      dailyMap[dKey].unidades += 1;
+      dailyMap[dKey].totalSoles += parseFloat(s.precio_venta_final || 0);
+      dailyMap[dKey].ganancia += parseFloat(s.ganancia_base_negocio || 0);
     }
 
-    const evolucionDiaria = Object.values(dailyMap);
+    const evolucionDiaria = Object.values(dailyMap).sort((a, b) => a.fecha.localeCompare(b.fecha));
 
     return {
       monthYear: targetMonth,
+      activePeriod,
+      isClosed: Boolean(closedPeriod),
+      isProrroga,
+      fechaCierre: closedPeriod ? closedPeriod.fecha_cierre : null,
+      cerradoPorNombre: closedPeriod ? closedPeriod.cerrado_por_nombre : null,
+      notasCierre: closedPeriod ? closedPeriod.notas : null,
       totalLaptops,
       totalVentasSoles: Math.round(totalVentasSoles * 100) / 100,
       totalCostoAdquisicion: Math.round(totalCostoAdquisicion * 100) / 100,
@@ -138,37 +194,69 @@ class ReportService {
   }
 
   /**
-   * Ranking Oficial de Vendedores con Podio (1°, 2°, 3° lugar)
+   * Ranking Oficial de Vendedores con Podio (usa snapshot congelado si el periodo está cerrado)
    */
   static async getVendorRanking(monthYear) {
-    const targetMonth = monthYear || new Date().toISOString().slice(0, 7);
-
-    const vendorsRes = await db.query(`
-      SELECT id, nombre, email, telefono, meta_mensual_unidades 
-      FROM usuarios 
-      WHERE rol = 'vendedor' AND activo = TRUE;
-    `);
+    const activePeriod = await PeriodService.getActivePeriod();
+    const targetMonth = monthYear || activePeriod;
+    const closedPeriod = await PeriodService.getClosedPeriod(targetMonth);
 
     const ranking = [];
 
-    for (const v of vendorsRes.rows) {
-      const metrics = await CommissionService.getVendorMonthlyMetrics(v.id, targetMonth);
-      ranking.push({
-        vendedorId: v.id,
-        nombre: v.nombre,
-        email: v.email,
-        telefono: v.telefono,
-        laptopsVendidas: metrics.totalUnits,
-        totalVendidoSoles: metrics.totalSalesAmount,
-        comisionesAcumuladas: metrics.totalCommission,
-        diferenciasNegociacion: metrics.totalNegotiationDiff,
-        totalIngresosAdicionales: metrics.totalVendorIncome,
-        tarifaUnitaria: metrics.currentRatePerUnit,
-        esRetroactivo: metrics.isRetroactiveActive,
-        nivelComision: metrics.currentTierName,
-        hitos: metrics.milestoneProgress,
-        alerta: metrics.motivationAlert
-      });
+    if (closedPeriod && Array.isArray(closedPeriod.liquidaciones_vendedores_json) && closedPeriod.liquidaciones_vendedores_json.length > 0) {
+      for (const v of closedPeriod.liquidaciones_vendedores_json) {
+        const units = parseInt(v.laptopsVendidas || 0, 10);
+        const milestones = [21, 25, 30, 40, 50];
+        const hitos = milestones.map(target => ({
+          target,
+          reached: units >= target,
+          percent: Math.min(100, Math.round((units / target) * 100)),
+          remaining: Math.max(0, target - units)
+        }));
+
+        ranking.push({
+          vendedorId: v.vendedorId,
+          nombre: v.nombre,
+          email: v.email || '',
+          telefono: v.telefono || '',
+          laptopsVendidas: units,
+          totalVendidoSoles: parseFloat(v.totalVendido || 0),
+          comisionesAcumuladas: parseFloat(v.comisionLiquidada || 0),
+          diferenciasNegociacion: parseFloat(v.diferenciasNegociacion || 0),
+          totalIngresosAdicionales: parseFloat(v.totalLiquidado || 0),
+          tarifaUnitaria: parseFloat(v.tarifaAplicada || 0),
+          esRetroactivo: Boolean(v.esRetroactivo),
+          nivelComision: v.nivelComision || (units >= 21 ? 'Escala Alta' : 'Escala Base'),
+          hitos,
+          alerta: null
+        });
+      }
+    } else {
+      const vendorsRes = await db.query(`
+        SELECT id, nombre, email, telefono, meta_mensual_unidades 
+        FROM usuarios 
+        WHERE rol = 'vendedor' AND activo = TRUE;
+      `);
+
+      for (const v of vendorsRes.rows) {
+        const metrics = await CommissionService.getVendorMonthlyMetrics(v.id, targetMonth);
+        ranking.push({
+          vendedorId: v.id,
+          nombre: v.nombre,
+          email: v.email,
+          telefono: v.telefono,
+          laptopsVendidas: metrics.totalUnits,
+          totalVendidoSoles: metrics.totalSalesAmount,
+          comisionesAcumuladas: metrics.totalCommission,
+          diferenciasNegociacion: metrics.totalNegotiationDiff,
+          totalIngresosAdicionales: metrics.totalVendorIncome,
+          tarifaUnitaria: metrics.currentRatePerUnit,
+          esRetroactivo: metrics.isRetroactiveActive,
+          nivelComision: metrics.currentTierName,
+          hitos: metrics.milestoneProgress,
+          alerta: metrics.motivationAlert
+        });
+      }
     }
 
     // Ordenar por unidades vendidas, luego por monto total vendido
@@ -184,6 +272,9 @@ class ReportService {
 
     return {
       monthYear: targetMonth,
+      activePeriod,
+      isClosed: Boolean(closedPeriod),
+      fechaCierre: closedPeriod ? closedPeriod.fecha_cierre : null,
       ranking: rankedWithPosition,
       primerLugar: rankedWithPosition[0] || null,
       segundoLugar: rankedWithPosition[1] || null,
@@ -196,6 +287,7 @@ class ReportService {
    */
   static async getProfitabilityAnalysis(monthYear) {
     const metrics = await this.getDashboardMetrics(monthYear);
+    const closedPeriod = await PeriodService.getClosedPeriod(metrics.monthYear);
 
     // Simulación: Compra directa a distribuidores con ahorro de S/ 100 por laptop
     const ahorroPorLaptop = 100.00;
@@ -205,41 +297,56 @@ class ReportService {
       ? Math.round((ahorroTotalSimulado / metrics.gananciaRestanteNegocio) * 100) 
       : 0;
 
-    // Comparativa con meses anteriores (últimos 6 meses)
+    // Comparativa con periodos anteriores (usando datos sellados cuando el periodo está cerrado)
     const monthlyHistoryRes = await db.query(`
       SELECT 
-        TO_CHAR(v.fecha_venta, 'YYYY-MM') as mes,
+        COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) as mes,
         COUNT(v.id) as total_unidades,
         COALESCE(SUM(v.precio_venta_final), 0) as total_ventas,
         COALESCE(SUM(v.diferencia_vendedor), 0) as total_diferencias,
-        COALESCE(SUM(v.ganancia_base_negocio), 0) as ganancia_base
+        COALESCE(SUM(v.ganancia_base_negocio), 0) as ganancia_base,
+        pc.total_comisiones as comisiones_cerradas,
+        pc.ganancia_neta as ganancia_neta_cerrada,
+        (pc.id IS NOT NULL) as cerrado
       FROM ventas v
+      LEFT JOIN periodos_cierre pc ON pc.mes_anio = COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM'))
       WHERE v.estado IN ('pagada', 'entregada')
-      GROUP BY TO_CHAR(v.fecha_venta, 'YYYY-MM')
+      GROUP BY COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')), pc.id, pc.total_comisiones, pc.ganancia_neta
       ORDER BY mes DESC
       LIMIT 6;
     `);
 
-    // Laptops más vendidas por marca y modelo
-    const bestSellersRes = await db.query(`
-      SELECT 
-        l.marca,
-        l.modelo,
-        l.condicion,
-        COUNT(v.id) as cantidad_vendida,
-        SUM(v.precio_venta_final) as total_recaudado,
-        SUM(v.ganancia_base_negocio) as ganancia_generada
-      FROM ventas v
-      JOIN laptops l ON v.laptop_id = l.id
-      WHERE TO_CHAR(v.fecha_venta, 'YYYY-MM') = $1
-        AND v.estado IN ('pagada', 'entregada')
-      GROUP BY l.marca, l.modelo, l.condicion
-      ORDER BY cantidad_vendida DESC, total_recaudado DESC
-      LIMIT 10;
-    `, [metrics.monthYear]);
+    // Laptops más vendidas por marca y modelo (congeladas si el periodo está cerrado)
+    let productosMasVendidos = [];
+    if (closedPeriod && Array.isArray(closedPeriod.top_productos_json) && closedPeriod.top_productos_json.length > 0) {
+      productosMasVendidos = closedPeriod.top_productos_json;
+    } else {
+      const bestSellersRes = await db.query(`
+        SELECT 
+          l.marca,
+          l.modelo,
+          l.condicion,
+          COUNT(v.id) as cantidad_vendida,
+          SUM(v.precio_venta_final) as total_recaudado,
+          SUM(v.ganancia_base_negocio) as ganancia_generada
+        FROM ventas v
+        JOIN laptops l ON v.laptop_id = l.id
+        WHERE COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) = $1
+          AND v.estado IN ('pagada', 'entregada')
+        GROUP BY l.marca, l.modelo, l.condicion
+        ORDER BY cantidad_vendida DESC, total_recaudado DESC
+        LIMIT 10;
+      `, [metrics.monthYear]);
+      productosMasVendidos = bestSellersRes.rows;
+    }
 
     return {
       periodo: metrics.monthYear,
+      activePeriod: metrics.activePeriod,
+      isClosed: metrics.isClosed,
+      isProrroga: metrics.isProrroga,
+      fechaCierre: metrics.fechaCierre,
+      cerradoPorNombre: metrics.cerradoPorNombre,
       resumenFinanciero: {
         ingresoTotalVentas: metrics.totalVentasSoles,
         costoTotalEquipos: metrics.costoTotalEquipos,
@@ -260,41 +367,49 @@ class ReportService {
         gananciaNetaActual: metrics.gananciaRestanteNegocio,
         gananciaNetaSimulada: gananciaSimuladaRestante,
         incrementoPorcentual: `${incrementoPorcentual}%`,
-        mensajeImpacto: `Comprando directamente a distribuidores con S/ 100 menos de costo por laptop, tu ganancia neta este mes aumentaría en S/ ${ahorroTotalSimulado.toFixed(2)} (+${incrementoPorcentual}% de utilidad extra).`
+        mensajeImpacto: `Comprando directamente a distribuidores con S/ 100 menos de costo por laptop, tu ganancia neta en este periodo aumentaría en S/ ${ahorroTotalSimulado.toFixed(2)} (+${incrementoPorcentual}% de utilidad extra).`
       },
       historialMeses: monthlyHistoryRes.rows,
-      productosMasVendidos: bestSellersRes.rows
+      productosMasVendidos
     };
   }
 
   /**
    * Genera el informe mensual consolidado para exportación Excel y PDF
-   * Cumple con la sección 10 del requerimiento
+   * Usa los datos congelados e inmutables si el periodo ya fue cerrado.
    */
   static async getMonthlyExecutiveReport(periodo) {
-    const targetPeriod = periodo || new Date().toISOString().slice(0, 7);
+    const activePeriod = await PeriodService.getActivePeriod();
+    const targetPeriod = periodo || activePeriod;
+    const closedPeriod = await PeriodService.getClosedPeriod(targetPeriod);
+
     const metrics = await this.getDashboardMetrics(targetPeriod);
     const rankingResult = await this.getVendorRanking(targetPeriod);
     const vendorRankingList = rankingResult.ranking || [];
 
-    // Comparativa histórica de los últimos 6 meses
+    // Comparativa histórica usando periodos_cierre cuando están cerrados
     const historyRes = await db.query(`
       SELECT 
-        TO_CHAR(v.fecha_venta, 'YYYY-MM') as mes,
+        COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) as mes,
         COUNT(v.id) as total_unidades,
         COALESCE(SUM(v.precio_venta_final), 0) as total_ventas,
         COALESCE(SUM(v.diferencia_vendedor), 0) as total_diferencias,
-        COALESCE(SUM(v.ganancia_base_negocio), 0) as ganancia_base
+        COALESCE(SUM(v.ganancia_base_negocio), 0) as ganancia_base,
+        COALESCE(SUM(v.comision_volumen), 0) as comisiones_sum,
+        pc.total_comisiones as comisiones_cerradas,
+        pc.ganancia_neta as ganancia_neta_cerrada,
+        (pc.id IS NOT NULL) as cerrado
       FROM ventas v
+      LEFT JOIN periodos_cierre pc ON pc.mes_anio = COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM'))
       WHERE v.estado IN ('pagada', 'entregada')
-      GROUP BY TO_CHAR(v.fecha_venta, 'YYYY-MM')
+      GROUP BY COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')), pc.id, pc.total_comisiones, pc.ganancia_neta
       ORDER BY mes ASC;
     `);
 
     // Calcular mes anterior para crecimiento MoM
     const [year, month] = targetPeriod.split('-').map(Number);
     const prevDate = new Date(year, month - 2, 1);
-    const prevPeriod = prevDate.toISOString().slice(0, 7);
+    const prevPeriod = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
     const prevMetrics = await this.getDashboardMetrics(prevPeriod);
 
     const crecimientoVentasPercent = prevMetrics.totalVentasSoles > 0
@@ -305,59 +420,89 @@ class ReportService {
       ? ((metrics.totalLaptops - prevMetrics.totalLaptops) / prevMetrics.totalLaptops) * 100
       : 0;
 
-    // Productos top
-    const topProdRes = await db.query(`
-      SELECT 
-        l.marca,
-        l.modelo,
-        l.condicion,
-        COUNT(v.id) as unidades_vendidas,
-        SUM(v.precio_venta_final) as ingreso_total,
-        SUM(v.ganancia_base_negocio) as ganancia_base_total
-      FROM ventas v
-      JOIN laptops l ON v.laptop_id = l.id
-      WHERE TO_CHAR(v.fecha_venta, 'YYYY-MM') = $1
-        AND v.estado IN ('pagada', 'entregada')
-      GROUP BY l.marca, l.modelo, l.condicion
-      ORDER BY unidades_vendidas DESC, ingreso_total DESC
-      LIMIT 10;
-    `, [targetPeriod]);
+    // Productos top (congelados si cerrado)
+    let topProductos = [];
+    if (closedPeriod && Array.isArray(closedPeriod.top_productos_json) && closedPeriod.top_productos_json.length > 0) {
+      topProductos = closedPeriod.top_productos_json.map(p => ({
+        marca: p.marca,
+        modelo: p.modelo,
+        condicion: p.condicion,
+        unidades_vendidas: p.unidades_vendidas ?? p.cantidad_vendida,
+        ingreso_total: p.ingreso_total ?? p.total_recaudado,
+        ganancia_base_total: p.ganancia_base_total ?? p.ganancia_generada
+      }));
+    } else {
+      const topProdRes = await db.query(`
+        SELECT 
+          l.marca,
+          l.modelo,
+          l.condicion,
+          COUNT(v.id) as unidades_vendidas,
+          SUM(v.precio_venta_final) as ingreso_total,
+          SUM(v.ganancia_base_negocio) as ganancia_base_total
+        FROM ventas v
+        JOIN laptops l ON v.laptop_id = l.id
+        WHERE COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) = $1
+          AND v.estado IN ('pagada', 'entregada')
+        GROUP BY l.marca, l.modelo, l.condicion
+        ORDER BY unidades_vendidas DESC, ingreso_total DESC
+        LIMIT 10;
+      `, [targetPeriod]);
+      topProductos = topProdRes.rows;
+    }
 
-    // Formatear comparativa histórica con crecimiento MoM
+    // Formatear comparativa histórica con crecimiento MoM y valores exactos cerrados
     let prevVentas = 0;
     const comparativaHistorica = historyRes.rows.map((row) => {
       const vtas = parseFloat(row.total_ventas || 0);
-      const units = parseInt(row.total_unidades || 0);
-      const comisionesEst = units >= 21 ? units * 50 : units * 25;
-      const utilidadEst = parseFloat(row.ganancia_base || 0) - comisionesEst;
+      const units = parseInt(row.total_unidades || 0, 10);
+      const comisionesExact = row.cerrado
+        ? parseFloat(row.comisiones_cerradas || 0)
+        : parseFloat(row.comisiones_sum || (units >= 21 ? units * 50 : units * 25));
+      const utilidadExact = row.cerrado
+        ? parseFloat(row.ganancia_neta_cerrada || 0)
+        : (parseFloat(row.ganancia_base || 0) - comisionesExact);
       const mom = prevVentas > 0 ? ((vtas - prevVentas) / prevVentas) * 100 : null;
       prevVentas = vtas;
 
       return {
         periodo: row.mes,
+        cerrado: Boolean(row.cerrado),
         laptops: units,
         ventas: vtas,
-        comisiones: comisionesEst,
-        utilidadNeta: utilidadEst,
+        comisiones: comisionesExact,
+        utilidadNeta: utilidadExact,
         crecimientoPercent: mom
       };
     });
 
     // Desglose por vendedor con cálculo de ganancia real para el negocio
+    const frozenVendorsMap = new Map();
+    if (closedPeriod && Array.isArray(closedPeriod.liquidaciones_vendedores_json)) {
+      for (const fv of closedPeriod.liquidaciones_vendedores_json) {
+        frozenVendorsMap.set(String(fv.vendedorId), fv);
+      }
+    }
+
     const porVendedor = [];
     for (const v of vendorRankingList) {
       const ticketPromedio = v.laptopsVendidas > 0 ? Math.round(v.totalVendidoSoles / v.laptopsVendidas) : 0;
-      
-      const vtaGainRes = await db.query(`
-        SELECT COALESCE(SUM(ganancia_base_negocio), 0) as total_ganancia_base
-        FROM ventas
-        WHERE vendedor_id = $1
-          AND TO_CHAR(fecha_venta, 'YYYY-MM') = $2
-          AND estado IN ('pagada', 'entregada');
-      `, [v.vendedorId, targetPeriod]);
+      const frozen = frozenVendorsMap.get(String(v.vendedorId));
 
-      const gananciaBaseVend = parseFloat(vtaGainRes.rows[0].total_ganancia_base || 0);
-      const gananciaAportada = Math.round(gananciaBaseVend - v.comisionesAcumuladas);
+      let gananciaAportada = 0;
+      if (frozen && frozen.gananciaNetaAportada !== undefined) {
+        gananciaAportada = parseFloat(frozen.gananciaNetaAportada);
+      } else {
+        const vtaGainRes = await db.query(`
+          SELECT COALESCE(SUM(ganancia_base_negocio), 0) as total_ganancia_base
+          FROM ventas
+          WHERE vendedor_id = $1
+            AND COALESCE(periodo_contable, TO_CHAR(fecha_venta, 'YYYY-MM')) = $2
+            AND estado IN ('pagada', 'entregada');
+        `, [v.vendedorId, targetPeriod]);
+        const gananciaBaseVend = parseFloat(vtaGainRes.rows[0].total_ganancia_base || 0);
+        gananciaAportada = Math.round(gananciaBaseVend - v.comisionesAcumuladas);
+      }
 
       porVendedor.push({
         vendedor_id: v.vendedorId,
@@ -374,6 +519,13 @@ class ReportService {
 
     return {
       periodo: targetPeriod,
+      activePeriod,
+      isClosed: Boolean(closedPeriod),
+      isProrroga: metrics.isProrroga,
+      fechaCierre: closedPeriod ? closedPeriod.fecha_cierre : null,
+      cerradoPorNombre: closedPeriod ? closedPeriod.cerrado_por_nombre : null,
+      notasCierre: closedPeriod ? closedPeriod.notas : null,
+      reglasAplicadas: closedPeriod ? closedPeriod.reglas_snapshot_json : null,
       resumen: {
         laptopsVendidas: metrics.totalLaptops,
         totalVentas: metrics.totalVentasSoles,
@@ -392,7 +544,7 @@ class ReportService {
       },
       porVendedor,
       comparativaHistorica,
-      topProductos: topProdRes.rows
+      topProductos
     };
   }
 }

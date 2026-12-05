@@ -1,16 +1,22 @@
 import React from 'react';
-import { Laptop, ShieldCheck, UserCheck, Calendar, Bell, Menu, LogOut } from 'lucide-react';
-import { getMonthName } from '../utils/formatters';
+import { Laptop, ShieldCheck, UserCheck, Calendar, Bell, Menu, LogOut, Lock, Unlock } from 'lucide-react';
+import { getMonthName, getLocalMonthString } from '../utils/formatters';
 
 export default function Navbar({ 
   currentUser, 
   onLogout,
   currentMonth, 
   onChangeMonth, 
+  activeOpenPeriod,
+  isCurrentPeriodClosed,
+  onGoToActivePeriod,
   onToggleSidebar,
   motivationAlert 
 }) {
   const isAdmin = currentUser?.rol === 'admin';
+  const realCalendarMonth = getLocalMonthString();
+  const isActivePeriod = activeOpenPeriod && currentMonth === activeOpenPeriod;
+  const isProrroga = !isCurrentPeriodClosed && isActivePeriod && currentMonth < realCalendarMonth;
 
   return (
     <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-sm no-print">
@@ -51,8 +57,47 @@ export default function Navbar({
         )}
 
         {/* Lado Derecho: Selector de Mes & Perfil Autenticado con Botón de Salir */}
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center space-x-2.5 sm:space-x-3">
           
+          {/* Indicador de Estado del Periodo (Abierto / Prórroga / Sellado) */}
+          <div className="hidden md:flex items-center space-x-2">
+            {isCurrentPeriodClosed ? (
+              <span
+                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold"
+                title="Este periodo fue cerrado e inmovilizado contablemente"
+              >
+                <Lock className="w-3 h-3" />
+                <span>Sellado</span>
+              </span>
+            ) : isProrroga ? (
+              <span
+                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[11px] font-bold"
+                title={`Periodo en prórroga: sigue abierto hasta presionar "Cerrar Periodo"`}
+              >
+                <Unlock className="w-3 h-3" />
+                <span>Abierto (Prórroga)</span>
+              </span>
+            ) : isActivePeriod ? (
+              <span
+                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold"
+                title="Periodo comercial actualmente abierto"
+              >
+                <Unlock className="w-3 h-3" />
+                <span>Periodo Abierto</span>
+              </span>
+            ) : null}
+
+            {activeOpenPeriod && currentMonth !== activeOpenPeriod && onGoToActivePeriod && (
+              <button
+                onClick={onGoToActivePeriod}
+                className="px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/30 text-blue-300 text-[11px] font-semibold transition-colors"
+                title={`Volver al periodo abierto (${getMonthName(activeOpenPeriod)})`}
+              >
+                Ir a Activo
+              </button>
+            )}
+          </div>
+
           {/* Selector de Mes */}
           <div className="relative flex items-center bg-slate-800 rounded-xl px-2.5 py-1.5 border border-slate-700 text-xs">
             <Calendar className="w-3.5 h-3.5 text-slate-400 mr-1.5" />

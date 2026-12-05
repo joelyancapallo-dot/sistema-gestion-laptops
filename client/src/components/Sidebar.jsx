@@ -12,6 +12,7 @@ import {
   ShieldAlert,
   Sparkles,
   Globe,
+  Tag,
   X,
   LogOut
 } from 'lucide-react';
@@ -49,6 +50,7 @@ export default function Sidebar({
 
     // Administración y Rentabilidad (Solo Admin)
     ...(isAdmin ? [
+      { id: 'liquidaciones', label: 'Liquidaciones', icon: Tag },
       { id: 'rentabilidad', label: 'Control de Rentabilidad', icon: TrendingUp },
       { id: 'comisiones', label: 'Reglas y Cierre Mensual', icon: Sliders },
       { id: 'vendedores', label: 'Gestión de Vendedores', icon: Users },

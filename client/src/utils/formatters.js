@@ -25,6 +25,15 @@ export function getLocalDateString(d = new Date()) {
 }
 
 /**
+ * Retorna el mes calendario local actual en formato YYYY-MM (ej: "2026-12")
+ */
+export function getLocalMonthString(d = new Date()) {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+/**
  * Formatea una fecha ISO o string a formato legible en español sin desfase de zona horaria
  * @param {string|Date} dateStr 
  * @returns {string} Ej: 13 nov. 2026

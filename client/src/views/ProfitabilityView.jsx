@@ -10,13 +10,17 @@ import {
   Calendar, 
   Sparkles,
   PieChart as PieIcon,
-  HelpCircle
+  HelpCircle,
+  Lock,
+  Clock
 } from 'lucide-react';
 import { formatCurrency, formatPercent, getMonthName, formatDate, getLocalDateString } from '../utils/formatters';
 
 export default function ProfitabilityView({ 
   profitData, 
   expenses = [], 
+  isCurrentPeriodClosed = false,
+  activeOpenPeriod,
   onAddExpense, 
   onRefresh 
 }) {
@@ -39,11 +43,15 @@ export default function ProfitabilityView({
 
   const {
     periodo,
+    isClosed,
+    isProrroga,
     resumenFinanciero = {},
     simuladorDistribuidor = {},
     historialMeses = [],
     productosMasVendidos = []
   } = profitData;
+
+  const periodLocked = Boolean(isCurrentPeriodClosed || isClosed);
 
   const totalUnidades = simuladorDistribuidor.unidadesVendidas || 0;
   const gananciaActual = resumenFinanciero.gananciaNetaRestante || 0;
@@ -62,10 +70,13 @@ export default function ProfitabilityView({
       return;
     }
     try {
-      await onAddExpense({
+      const res = await onAddExpense({
         ...expenseForm,
         monto: parseFloat(expenseForm.monto)
       });
+      if (res && res.success === false) {
+        return;
+      }
       setIsExpenseModalOpen(false);
       setExpenseForm({
         concepto: '',
@@ -97,13 +108,37 @@ export default function ProfitabilityView({
         </div>
 
         <button
-          onClick={() => setIsExpenseModalOpen(true)}
-          className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 shadow-sm"
+          onClick={() => !periodLocked && setIsExpenseModalOpen(true)}
+          disabled={periodLocked}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 shadow-sm ${
+            periodLocked
+              ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+              : 'bg-slate-900 hover:bg-slate-800 text-white'
+          }`}
+          title={periodLocked ? 'Periodo cerrado e inmutable' : 'Registrar gasto operativo'}
         >
-          <Plus className="w-4 h-4" />
-          <span>Registrar Gasto Operativo</span>
+          {periodLocked ? <Lock className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+          <span>{periodLocked ? 'Periodo Sellado (Inmutable)' : 'Registrar Gasto Operativo'}</span>
         </button>
       </div>
+
+      {periodLocked && (
+        <div className="p-3.5 rounded-2xl bg-slate-900 text-slate-100 border border-slate-700 flex items-center space-x-2.5 text-xs">
+          <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>
+            <strong>Periodo {getMonthName(periodo)} Sellado:</strong> Este estado de resultados corresponde al congelamiento contable oficial y no puede modificarse.
+          </span>
+        </div>
+      )}
+
+      {!periodLocked && isProrroga && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center space-x-2.5 text-xs">
+          <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            <strong>Periodo en Prórroga ({getMonthName(periodo)}):</strong> Los gastos operativos que registres hoy se descontarán del cierre de este periodo hasta que presiones «Cerrar Periodo».
+          </span>
+        </div>
+      )}
 
       {/* ESTADO DE RESULTADOS: CASCADA FINANCIERA */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">

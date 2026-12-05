@@ -188,6 +188,53 @@ async function initDb() {
       );
     `);
 
+    // 8. Tabla de Configuración del Sistema (Periodo Comercial Activo)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS sistema_config (
+        clave VARCHAR(60) PRIMARY KEY,
+        valor TEXT NOT NULL,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 9. Tabla de Liquidaciones Manuales por Lote o Equipo
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS liquidaciones (
+        id SERIAL PRIMARY KEY,
+        nombre VARCHAR(150) NOT NULL,
+        modalidad VARCHAR(30) NOT NULL CHECK (modalidad IN ('por_fechas', 'hasta_vender')),
+        fecha_inicio DATE NOT NULL,
+        fecha_fin DATE,
+        estado VARCHAR(20) NOT NULL DEFAULT 'activa' CHECK (estado IN ('activa', 'completada', 'finalizada')),
+        creado_por INT REFERENCES usuarios(id),
+        finalizada_por INT REFERENCES usuarios(id),
+        fecha_fin_real TIMESTAMP WITH TIME ZONE,
+        notas TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // 10. Unidades específicas incluidas en cada liquidación (por ID / Número de Serie)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS liquidacion_items (
+        id SERIAL PRIMARY KEY,
+        liquidacion_id INT NOT NULL REFERENCES liquidaciones(id) ON DELETE CASCADE,
+        laptop_id INT NOT NULL REFERENCES laptops(id) ON DELETE CASCADE,
+        precio_minimo_snapshot NUMERIC(10, 2) NOT NULL,
+        precio_habitual_snapshot NUMERIC(10, 2) NOT NULL,
+        precio_liquidacion NUMERIC(10, 2) NOT NULL,
+        estado_item VARCHAR(20) NOT NULL DEFAULT 'activa' CHECK (estado_item IN ('activa', 'vendida', 'retirada', 'finalizada')),
+        activo BOOLEAN NOT NULL DEFAULT TRUE,
+        fecha_salida TIMESTAMP WITH TIME ZONE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(liquidacion_id, laptop_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_liquidaciones_estado ON liquidaciones(estado, modalidad, fecha_inicio, fecha_fin);
+      CREATE INDEX IF NOT EXISTS idx_liq_items_laptop ON liquidacion_items(laptop_id, activo);
+    `);
+
     // Índices para alto rendimiento
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_ventas_fecha ON ventas(fecha_venta);
@@ -214,7 +261,54 @@ async function initDb() {
 
       CREATE INDEX IF NOT EXISTS idx_laptops_reservado_por ON laptops(reservado_por);
       CREATE INDEX IF NOT EXISTS idx_laptops_reserva_expira ON laptops(reserva_expira_at);
+
+      -- Migraciones para Control Manual de Periodo (Prórroga) y Congelamiento Contable Inmutable
+      ALTER TABLE ventas ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(7);
+      UPDATE ventas SET periodo_contable = TO_CHAR(fecha_venta, 'YYYY-MM') WHERE periodo_contable IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_ventas_periodo ON ventas(periodo_contable);
+
+      ALTER TABLE gastos_operativos ADD COLUMN IF NOT EXISTS periodo_contable VARCHAR(7);
+      UPDATE gastos_operativos SET periodo_contable = TO_CHAR(fecha, 'YYYY-MM') WHERE periodo_contable IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_gastos_periodo ON gastos_operativos(periodo_contable);
+
+      ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS notas TEXT;
+      ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS resumen_json JSONB;
+      ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS top_productos_json JSONB;
+      ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS cerrado_por_nombre VARCHAR(120);
     `);
+
+    // Inicializar periodo_activo si no existe aún en sistema_config
+    const cfgRes = await client.query("SELECT valor FROM sistema_config WHERE clave = 'periodo_activo' LIMIT 1;");
+    if (cfgRes.rows.length === 0) {
+      const closedRes = await client.query('SELECT mes_anio FROM periodos_cierre ORDER BY mes_anio DESC;');
+      const closedSet = new Set(closedRes.rows.map(r => r.mes_anio));
+      const openSalesRes = await client.query(`
+        SELECT DISTINCT COALESCE(periodo_contable, TO_CHAR(fecha_venta, 'YYYY-MM')) as mes
+        FROM ventas
+        ORDER BY mes ASC;
+      `);
+      const firstOpenSale = openSalesRes.rows.find(r => r.mes && !closedSet.has(r.mes));
+
+      let initialPeriod;
+      if (firstOpenSale) {
+        initialPeriod = firstOpenSale.mes;
+      } else if (closedRes.rows.length > 0) {
+        const [yStr, mStr] = closedRes.rows[0].mes_anio.split('-');
+        let y = parseInt(yStr, 10);
+        let m = parseInt(mStr, 10) + 1;
+        if (m > 12) { m = 1; y += 1; }
+        initialPeriod = `${y}-${String(m).padStart(2, '0')}`;
+      } else {
+        const now = new Date();
+        initialPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      }
+
+      await client.query(
+        "INSERT INTO sistema_config (clave, valor) VALUES ('periodo_activo', $1) ON CONFLICT (clave) DO NOTHING;",
+        [initialPeriod]
+      );
+      console.log(`[DB] Periodo comercial activo inicializado en: ${initialPeriod}`);
+    }
 
     // Secuencia para números de serie automáticos y correlativos (SN-00001, SN-00002, etc.)
     await client.query(`

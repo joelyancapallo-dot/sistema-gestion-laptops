@@ -1,5 +1,7 @@
 const db = require('../db');
 const CommissionService = require('./commissionService');
+const PeriodService = require('./periodService');
+const LiquidationService = require('./liquidationService');
 
 class SalesService {
   /**
@@ -51,6 +53,8 @@ class SalesService {
         precio_venta_final,
         metodo_pago,
         fecha_venta,
+        periodo_contable,
+        periodo,
         estado = 'pagada',
         es_excepcion_precio = false,
         motivo_excepcion = null,
@@ -67,7 +71,16 @@ class SalesService {
       } else {
         finalFechaVenta = finalFechaVenta.slice(0, 10);
       }
-      const monthYear = finalFechaVenta.slice(0, 7);
+
+      // El periodo contable lo determina el periodo activo abierto (soporta prórrogas) y NUNCA se cierra automáticamente
+      const activePeriod = await PeriodService.getActivePeriod(client);
+      const requestedPeriod = periodo_contable || periodo;
+      const monthYear = (requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod))
+        ? requestedPeriod
+        : activePeriod;
+
+      // Bloqueo inmutable: impedir registrar ventas en periodos ya cerrados/sellados
+      await PeriodService.assertPeriodOpen(monthYear, 'registrar nuevas ventas', client);
 
       // 1. Obtener y validar el equipo
       const laptopRes = await client.query(`
@@ -139,18 +152,19 @@ class SalesService {
       // 5. Insertar la venta
       const insertRes = await client.query(`
         INSERT INTO ventas (
-          codigo_venta, fecha_venta, vendedor_id, laptop_id,
+          codigo_venta, fecha_venta, periodo_contable, vendedor_id, laptop_id,
           responsable_laptop_id,
           costo_adquisicion_hist, gastos_adquisicion_hist, precio_minimo_hist,
           precio_venta_final, diferencia_vendedor, comision_volumen,
           ganancia_base_negocio, ganancia_neta_negocio, metodo_pago,
           estado, es_excepcion_precio, motivo_excepcion, autorizado_por, notas
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0.00, $11, $11, $12, $13, $14, $15, $16, $17
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.00, $12, $12, $13, $14, $15, $16, $17, $18
         ) RETURNING *;
       `, [
         codigoVenta,
         finalFechaVenta,
+        monthYear,
         vendedor_id,          // Vendedor que concreta la venta (recibe comisión y diferencia)
         laptop_id,
         responsableLaptopId,  // Vendedor que tenía la custodia física del equipo
@@ -186,6 +200,7 @@ class SalesService {
       // 7. Sincronizar comisiones retroactivas del vendedor que concretó la venta para todo el mes
       if (['pagada', 'entregada'].includes(estado)) {
         await CommissionService.syncMonthlyVendorCommissions(vendedor_id, monthYear, client);
+        await LiquidationService.markLaptopSoldInLiquidations(laptop_id, client);
       }
 
       // 8. Registro de auditoría
@@ -197,6 +212,8 @@ class SalesService {
         nuevaVenta.id,
         JSON.stringify({
           codigo: codigoVenta,
+          fecha_venta: finalFechaVenta,
+          periodo_contable: monthYear,
           laptop: `${laptop.marca} ${laptop.modelo} (${laptop.numero_serie})`,
           vendedor_concreta_venta_id: vendedor_id,
           responsable_custodia_laptop_id: responsableLaptopId,
@@ -239,7 +256,12 @@ class SalesService {
 
       const sale = saleRes.rows[0];
       const oldStatus = sale.estado;
-      const monthYear = new Date(sale.fecha_venta).toISOString().slice(0, 7);
+      const monthYear = sale.periodo_contable || (typeof sale.fecha_venta === 'string'
+        ? sale.fecha_venta.slice(0, 7)
+        : new Date(sale.fecha_venta).toISOString().slice(0, 7));
+
+      // Bloqueo inmutable: no se puede alterar el estado de ventas en periodos ya cerrados
+      await PeriodService.assertPeriodOpen(monthYear, 'modificar el estado de ventas', client);
 
       if (oldStatus === newStatus) {
         await client.query('COMMIT');
@@ -272,6 +294,10 @@ class SalesService {
 
       // Sincronizar comisiones retroactivas del vendedor
       await CommissionService.syncMonthlyVendorCommissions(sale.vendedor_id, monthYear, client);
+
+      if (nuevoEstadoLaptop === 'vendida') {
+        await LiquidationService.markLaptopSoldInLiquidations(sale.laptop_id, client);
+      }
 
       // Registrar auditoría
       await client.query(`
@@ -323,7 +349,12 @@ class SalesService {
       }
 
       const sale = saleRes.rows[0];
-      const monthYear = new Date(sale.fecha_venta).toISOString().slice(0, 7);
+      const monthYear = sale.periodo_contable || (typeof sale.fecha_venta === 'string'
+        ? sale.fecha_venta.slice(0, 7)
+        : new Date(sale.fecha_venta).toISOString().slice(0, 7));
+
+      // Bloqueo inmutable: no se pueden eliminar ventas de un periodo ya cerrado
+      await PeriodService.assertPeriodOpen(monthYear, 'eliminar ventas', client);
 
       // 1. Eliminar registro de venta
       await client.query('DELETE FROM ventas WHERE id = $1;', [saleId]);
@@ -394,7 +425,7 @@ class SalesService {
     }
 
     if (monthYear) {
-      conditions.push(`TO_CHAR(v.fecha_venta, 'YYYY-MM') = $${paramIndex++}`);
+      conditions.push(`COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) = $${paramIndex++}`);
       params.push(monthYear);
     }
 

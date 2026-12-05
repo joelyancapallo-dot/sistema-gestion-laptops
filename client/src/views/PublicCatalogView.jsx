@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   Laptop, 
   Search, 
@@ -18,9 +18,7 @@ import {
   ChevronLeft, 
   ChevronRight, 
   X,
-  Share2,
-  Lock,
-  ExternalLink
+  Lock
 } from 'lucide-react';
 import { formatCurrency } from '../utils/formatters';
 
@@ -36,9 +34,10 @@ export default function PublicCatalogView({ onGoToLogin }) {
   const [selectedProcesador, setSelectedProcesador] = useState('');
   const [sortBy, setSortBy] = useState('precio_asc');
 
-  // Modal de Galería de Fotos
+  // Modal de Galería de Fotos / Ficha de Detalle
   const [selectedLaptopForGallery, setSelectedLaptopForGallery] = useState(null);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
+  const historyPushedRef = useRef(false);
 
   // Datos de contacto por URL (ej. vendedor que comparte con su cliente ?vendedor=Juan&phone=51987654321)
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -115,8 +114,8 @@ export default function PublicCatalogView({ onGoToLogin }) {
         return matchesSearch && matchesMarca && matchesCondicion && matchesProc;
       })
       .sort((a, b) => {
-        const priceA = parseFloat(a.precio_sugerido || 0);
-        const priceB = parseFloat(b.precio_sugerido || 0);
+        const priceA = parseFloat(a.precio_vigente ?? a.precio_sugerido ?? 0);
+        const priceB = parseFloat(b.precio_vigente ?? b.precio_sugerido ?? 0);
         const marcaA = (a.marca || '').toLowerCase();
         const marcaB = (b.marca || '').toLowerCase();
 
@@ -148,17 +147,23 @@ export default function PublicCatalogView({ onGoToLogin }) {
     setSortBy('precio_asc');
   };
 
-  // Generar enlace de consulta para WhatsApp
+  // Generar enlace de consulta para WhatsApp (incluye el precio vigente)
   const getWhatsAppLink = (laptop) => {
     const phone = customPhone.replace(/[^0-9]/g, '');
     const currentUrl = window.location.href;
+    const precioHabitual = parseFloat(laptop.precio_sugerido || 0);
+    const precioVigente = parseFloat(laptop.precio_vigente ?? laptop.precio_sugerido ?? 0);
+    const priceLine = laptop.en_oferta
+      ? `🔥 *OFERTA:* Antes S/ ${precioHabitual.toFixed(2)} · *Ahora S/ ${precioVigente.toFixed(2)}*`
+      : `💵 *Precio:* S/ ${precioVigente.toFixed(2)}`;
+
     const msg = `Hola LaptopPRO 👋, estoy interesado en la siguiente laptop de su catálogo web:%0A%0A` +
       `💻 *${laptop.marca} ${laptop.modelo}*%0A` +
       `🏷️ *Condición:* ${laptop.condicion === 'nueva' ? 'Nueva en Caja' : 'Seminueva Certificada'}%0A` +
       `⚡ *Procesador:* ${laptop.procesador || 'Estándar'}%0A` +
       `🧠 *RAM:* ${laptop.ram || '8GB'} | 💾 *Disco:* ${laptop.almacenamiento || '256GB SSD'}%0A` +
       `🖥️ *Pantalla:* ${laptop.pantalla || '15.6" FHD'}%0A` +
-      `💵 *Precio de Oferta:* S/ ${parseFloat(laptop.precio_sugerido || 0).toFixed(2)}%0A%0A` +
+      `${priceLine}%0A%0A` +
       (customVendorName ? `(Atendido por: ${customVendorName})%0A` : '') +
       `¿Sigue disponible para entrega inmediata o envío?%0A🔗 ${currentUrl}`;
 
@@ -171,15 +176,58 @@ export default function PublicCatalogView({ onGoToLogin }) {
     return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
   };
 
-  const openGallery = (laptop, index = 0) => {
+  const openGallery = useCallback((laptop, index = 0) => {
     setSelectedLaptopForGallery(laptop);
     setCurrentImageIndex(index);
-  };
 
-  const closeGallery = () => {
+    // Crear una sola entrada en el historial del navegador al abrir la ficha
+    if (typeof window !== 'undefined' && !historyPushedRef.current) {
+      const baseUrl = window.location.pathname + window.location.search;
+      window.history.pushState(
+        { ...(window.history.state || {}), catalogModalOpen: true, laptopId: laptop.id },
+        '',
+        `${baseUrl}#laptop-${laptop.id}`
+      );
+      historyPushedRef.current = true;
+    }
+  }, []);
+
+  const closeGallery = useCallback(() => {
+    // Si la ficha abrió una entrada en el historial, retroceder igual que el botón Atrás
+    if (typeof window !== 'undefined' && historyPushedRef.current) {
+      window.history.back();
+      return;
+    }
     setSelectedLaptopForGallery(null);
     setCurrentImageIndex(0);
-  };
+  }, []);
+
+  // Escuchar el botón/gesto Atrás del navegador o celular para cerrar la ficha sin perder filtros ni scroll
+  useEffect(() => {
+    const handlePopState = () => {
+      if (historyPushedRef.current) {
+        historyPushedRef.current = false;
+        setSelectedLaptopForGallery(null);
+        setCurrentImageIndex(0);
+      } else if (!window.history.state?.catalogModalOpen) {
+        setSelectedLaptopForGallery(null);
+        setCurrentImageIndex(0);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Evitar scroll del fondo mientras la ficha está abierta conservando la posición exacta del catálogo
+  useEffect(() => {
+    if (!selectedLaptopForGallery) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [selectedLaptopForGallery]);
 
   // Navegación por teclado en la galería (Esc, Flechas)
   useEffect(() => {
@@ -199,37 +247,37 @@ export default function PublicCatalogView({ onGoToLogin }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedLaptopForGallery]);
+  }, [selectedLaptopForGallery, closeGallery]);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-500 selection:text-white">
+    <div className="min-h-screen overflow-x-clip bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-500 selection:text-white">
       
-      {/* 1. Barra Superior / Navbar Público */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between">
+      {/* 1. Encabezado Único Fijo en Escritorio y Celulares */}
+      <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-2">
           
           {/* Logo y Marca */}
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-tr from-blue-700 via-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/25 ring-2 ring-blue-500/20">
+          <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-blue-700 via-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/25 ring-2 ring-blue-500/20">
               <Laptop className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center space-x-2">
-                <span className="font-black text-lg sm:text-xl tracking-tight text-slate-900">
+                <span className="font-black text-base sm:text-xl tracking-tight text-slate-900 truncate">
                   Laptop<span className="text-blue-600">PRO</span>
                 </span>
                 <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-blue-100 text-blue-700 tracking-wider">
                   Catálogo Oficial
                 </span>
               </div>
-              <p className="text-[11px] sm:text-xs text-slate-500 font-medium leading-none">
+              <p className="text-[10px] sm:text-xs text-slate-500 font-medium leading-none truncate">
                 Laptops Garantizadas • Entrega Inmediata
               </p>
             </div>
           </div>
 
-          {/* Acciones del Header */}
-          <div className="flex items-center space-x-2 sm:space-x-3">
+          {/* Acciones del Header (Único acceso fijo a WhatsApp) */}
+          <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
             {/* Si viene con un vendedor en la URL */}
             {customVendorName && (
               <div className="hidden md:flex items-center space-x-1.5 px-3 py-1 bg-slate-100 rounded-full text-xs text-slate-600 font-medium">
@@ -238,16 +286,15 @@ export default function PublicCatalogView({ onGoToLogin }) {
               </div>
             )}
 
-            {/* Botón WhatsApp Directo */}
+            {/* Botón WhatsApp Ventas */}
             <a
               href={getGeneralWhatsAppLink()}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center space-x-2 px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-emerald-600/20 transition-all hover:scale-102"
+              className="inline-flex items-center space-x-1.5 sm:space-x-2 px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-emerald-600/20 transition-all hover:scale-102 whitespace-nowrap"
             >
-              <MessageCircle className="w-4 h-4 fill-white" />
-              <span className="hidden sm:inline">WhatsApp Ventas</span>
-              <span className="sm:hidden">Consultar</span>
+              <MessageCircle className="w-4 h-4 fill-white shrink-0" />
+              <span>WhatsApp Ventas</span>
             </a>
 
             {/* Enlace discreto al ERP privado (para administradores o vendedores) */}
@@ -259,7 +306,7 @@ export default function PublicCatalogView({ onGoToLogin }) {
                   onGoToLogin();
                 }
               }}
-              className="inline-flex items-center space-x-1 px-2.5 py-2 text-slate-400 hover:text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-100 transition-colors"
+              className="inline-flex items-center space-x-1 px-2 sm:px-2.5 py-2 text-slate-400 hover:text-slate-700 rounded-xl text-xs font-semibold hover:bg-slate-100 transition-colors shrink-0"
               title="Acceso exclusivo para el personal de ventas y administración"
             >
               <Lock className="w-3.5 h-3.5" />
@@ -304,8 +351,8 @@ export default function PublicCatalogView({ onGoToLogin }) {
         </div>
       </section>
 
-      {/* 3. Barra de Búsqueda y Filtros */}
-      <section className="sticky top-16 sm:top-20 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm py-4">
+      {/* 3. Barra de Búsqueda y Filtros (se desplaza junto con las tarjetas) */}
+      <section className="relative bg-white border-b border-slate-200 shadow-sm py-4">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-3">
           
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3 text-xs">
@@ -469,6 +516,11 @@ export default function PublicCatalogView({ onGoToLogin }) {
                             alt={`${laptop.marca} ${laptop.modelo}`} 
                             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                           />
+                          {laptop.en_oferta && (
+                            <span className="absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider shadow-md">
+                              OFERTA
+                            </span>
+                          )}
                           <div className="absolute inset-0 bg-slate-950/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <span className="px-3 py-1.5 bg-slate-900/85 backdrop-blur-sm text-white text-xs font-bold rounded-xl flex items-center space-x-1.5 shadow-lg">
                               <Eye className="w-3.5 h-3.5 text-blue-400" />
@@ -484,6 +536,11 @@ export default function PublicCatalogView({ onGoToLogin }) {
                         </>
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 bg-gradient-to-br from-slate-50 to-slate-100 group-hover:bg-slate-100/90 transition-colors">
+                          {laptop.en_oferta && (
+                            <span className="absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider shadow-md">
+                              OFERTA
+                            </span>
+                          )}
                           <div className="w-12 h-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-slate-400 mb-1 border border-slate-200">
                             <Laptop className="w-6 h-6 text-slate-400 group-hover:text-blue-500 transition-colors" />
                           </div>
@@ -534,16 +591,36 @@ export default function PublicCatalogView({ onGoToLogin }) {
 
                   {/* Precios y Botón de WhatsApp */}
                   <div className="mt-4 pt-3 border-t border-slate-100 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">
-                          Precio de Venta Sugerido:
-                        </span>
-                        <span className="font-extrabold text-lg sm:text-xl text-blue-600">
-                          {formatCurrency(laptop.precio_sugerido)}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200/60">
+                    <div className="flex items-center justify-between gap-2">
+                      {laptop.en_oferta ? (
+                        <div>
+                          <span className="text-[10px] uppercase font-extrabold text-rose-600 block leading-tight">
+                            Liquidación
+                          </span>
+                          <div className="flex flex-wrap items-baseline gap-x-1.5 mt-0.5">
+                            <span className="text-xs text-slate-400 font-semibold">
+                              Antes <span className="line-through">{formatCurrency(laptop.precio_sugerido)}</span>
+                            </span>
+                            <span className="text-slate-300 font-bold">·</span>
+                            <span className="text-xs font-bold text-rose-600">
+                              Ahora{' '}
+                              <span className="font-black text-lg sm:text-xl text-rose-600">
+                                {formatCurrency(laptop.precio_vigente)}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">
+                            Precio
+                          </span>
+                          <span className="font-extrabold text-lg sm:text-xl text-blue-600">
+                            {formatCurrency(laptop.precio_sugerido)}
+                          </span>
+                        </div>
+                      )}
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200/60 shrink-0">
                         ✓ Garantizado
                       </span>
                     </div>
@@ -566,24 +643,20 @@ export default function PublicCatalogView({ onGoToLogin }) {
         )}
       </main>
 
-      {/* 5. MODAL DE GALERÍA DE FOTOS EN ALTA RESOLUCIÓN */}
+      {/* 5. MODAL DE GALERÍA DE FOTOS Y FICHA EN ALTA RESOLUCIÓN */}
       {selectedLaptopForGallery && (
-        <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
-          
-          {/* Botón flotante para cerrar */}
-          <button
-            onClick={closeGallery}
-            className="fixed top-4 right-4 z-50 p-2.5 rounded-full bg-slate-900/90 text-white hover:bg-slate-800 transition-colors shadow-2xl border border-slate-700/80 cursor-pointer"
-            title="Cerrar galería (Esc)"
+        <div
+          onClick={closeGallery}
+          className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-4xl max-h-[94vh] flex flex-col justify-between bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden"
           >
-            <X className="w-6 h-6" />
-          </button>
-
-          <div className="relative w-full max-w-4xl max-h-[95vh] flex flex-col justify-between bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden">
             
-            {/* Header del Modal */}
-            <div className="px-4 py-3 sm:px-6 sm:py-3.5 bg-slate-950/80 border-b border-slate-800/80 flex items-center justify-between gap-3 text-white shrink-0">
-              <div className="truncate">
+            {/* Header del Modal (botón X siempre visible y accesible sin ser cubierto) */}
+            <div className="px-4 py-3 sm:px-6 sm:py-3.5 bg-slate-950/90 border-b border-slate-800/80 flex items-center justify-between gap-3 text-white shrink-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center space-x-2">
                   <span className="text-[10px] uppercase font-bold text-blue-400 bg-blue-500/20 px-2 py-0.5 rounded">
                     {selectedLaptopForGallery.marca}
@@ -593,22 +666,39 @@ export default function PublicCatalogView({ onGoToLogin }) {
                   }`}>
                     {selectedLaptopForGallery.condicion === 'nueva' ? 'Nueva' : 'Seminueva'}
                   </span>
+                  {selectedLaptopForGallery.en_oferta && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-rose-600 text-white tracking-wider">
+                      OFERTA
+                    </span>
+                  )}
                 </div>
                 <h3 className="font-extrabold text-sm sm:text-base text-slate-100 truncate mt-1">
                   {selectedLaptopForGallery.modelo}
                 </h3>
               </div>
 
-              {(() => {
-                const photos = Array.isArray(selectedLaptopForGallery.imagenes) && selectedLaptopForGallery.imagenes.length > 0
-                  ? selectedLaptopForGallery.imagenes
-                  : (selectedLaptopForGallery.foto_portada ? [{ url: selectedLaptopForGallery.foto_portada }] : []);
-                return photos.length > 0 ? (
-                  <span className="px-3 py-1 rounded-full bg-slate-800 text-slate-300 font-bold text-xs border border-slate-700 shrink-0">
-                    {currentImageIndex + 1} de {photos.length}
-                  </span>
-                ) : null;
-              })()}
+              <div className="flex items-center space-x-2 shrink-0">
+                {(() => {
+                  const photos = Array.isArray(selectedLaptopForGallery.imagenes) && selectedLaptopForGallery.imagenes.length > 0
+                    ? selectedLaptopForGallery.imagenes
+                    : (selectedLaptopForGallery.foto_portada ? [{ url: selectedLaptopForGallery.foto_portada }] : []);
+                  return photos.length > 0 ? (
+                    <span className="px-2.5 sm:px-3 py-1 rounded-full bg-slate-800 text-slate-300 font-bold text-xs border border-slate-700">
+                      {currentImageIndex + 1} de {photos.length}
+                    </span>
+                  ) : null;
+                })()}
+
+                <button
+                  type="button"
+                  onClick={closeGallery}
+                  aria-label="Cerrar ficha de laptop"
+                  className="p-2 rounded-full bg-slate-800 hover:bg-slate-700 text-white transition-colors border border-slate-700 cursor-pointer"
+                  title="Cerrar ficha (Esc)"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Visor de Foto Principal - 100% AJUSTADA SIN CORTES NI DEFORMACIONES */}
@@ -707,9 +797,27 @@ export default function PublicCatalogView({ onGoToLogin }) {
                 <span className="bg-slate-800 px-2 py-1 rounded-lg">
                   Pantalla: <strong className="text-white">{selectedLaptopForGallery.pantalla || '-'}</strong>
                 </span>
-                <span className="font-black text-sm text-emerald-400 ml-1">
-                  {formatCurrency(selectedLaptopForGallery.precio_sugerido)}
-                </span>
+                {selectedLaptopForGallery.en_oferta ? (
+                  <div className="inline-flex flex-wrap items-baseline gap-x-1.5 bg-rose-950/70 border border-rose-500/40 px-2.5 py-1 rounded-lg ml-1">
+                    <span className="text-[11px] text-slate-400 font-semibold">
+                      Antes <span className="line-through">{formatCurrency(selectedLaptopForGallery.precio_sugerido)}</span>
+                    </span>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-[11px] font-bold text-rose-300">
+                      Ahora{' '}
+                      <span className="font-black text-sm text-rose-400">
+                        {formatCurrency(selectedLaptopForGallery.precio_vigente)}
+                      </span>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="inline-flex items-baseline space-x-1.5 bg-emerald-950/60 border border-emerald-500/30 px-2.5 py-1 rounded-lg ml-1">
+                    <span className="text-[10px] uppercase font-bold text-emerald-300">Precio:</span>
+                    <span className="font-black text-sm text-emerald-400">
+                      {formatCurrency(selectedLaptopForGallery.precio_sugerido)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <a
@@ -727,21 +835,7 @@ export default function PublicCatalogView({ onGoToLogin }) {
         </div>
       )}
 
-      {/* 6. Botón Flotante de WhatsApp para Consultas Generales */}
-      <a
-        href={getGeneralWhatsAppLink()}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="fixed bottom-6 right-6 z-40 w-14 h-14 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-full flex items-center justify-center shadow-xl shadow-emerald-600/40 transition-all hover:scale-108 group"
-        title="Consultar por WhatsApp con un asesor"
-      >
-        <MessageCircle className="w-7 h-7 fill-white" />
-        <span className="absolute right-16 bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl whitespace-nowrap shadow-lg opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-          ¿Tienes dudas? Escríbenos
-        </span>
-      </a>
-
-      {/* 7. Footer Público */}
+      {/* 6. Footer Público */}
       <footer className="bg-slate-900 text-slate-400 py-10 border-t border-slate-800 text-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center space-x-2">

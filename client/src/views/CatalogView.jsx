@@ -766,6 +766,11 @@ export default function CatalogView({
                       <span className="font-extrabold text-sm text-blue-600">
                         {formatCurrency(l.precio_sugerido)}
                       </span>
+                      {l.en_oferta && l.precio_oferta && (
+                        <span className="block text-[10px] font-extrabold text-rose-600 mt-0.5">
+                          🔥 Oferta: {formatCurrency(l.precio_oferta)}
+                        </span>
+                      )}
                     </div>
                   </div>
 

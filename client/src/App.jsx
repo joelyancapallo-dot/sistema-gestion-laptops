@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
 import ErrorBoundary from './components/ErrorBoundary';
 import LoginView from './views/LoginView';
 import { decodeJwt, isTokenExpired, setupAuthInterceptor } from './utils/apiAuth';
+import { getLocalMonthString } from './utils/formatters';
 
 // Vistas del Sistema
 import DashboardView from './views/DashboardView';
@@ -18,6 +19,7 @@ import { MonthlyReportView } from './views/MonthlyReportView';
 import { AuditView } from './views/AuditView';
 import PublicCatalogView from './views/PublicCatalogView';
 import PublicCatalogAdminView from './views/PublicCatalogAdminView';
+import LiquidationsView from './views/LiquidationsView';
 
 export function App() {
   // Token JWT y Usuario autenticado en sesión
@@ -37,8 +39,11 @@ export function App() {
   const [usersList, setUsersList] = useState([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
 
-  // Periodo seleccionado (Formato YYYY-MM, ej: '2026-11')
-  const [currentMonth, setCurrentMonth] = useState('2026-11');
+  // Periodo seleccionado y Periodo Activo controlado manualmente por "Cerrar Periodo"
+  const [currentMonth, setCurrentMonth] = useState(() => getLocalMonthString());
+  const [activeOpenPeriod, setActiveOpenPeriod] = useState(() => getLocalMonthString());
+  const [closedPeriods, setClosedPeriods] = useState([]);
+  const initialPeriodSyncedRef = useRef(false);
 
   // Pestaña activa de navegación
   const [activeTab, setActiveTab] = useState(() => {
@@ -55,8 +60,9 @@ export function App() {
   // Vendedor inspeccionado (cuando el admin visita el portal de un vendedor específico)
   const [inspectedVendorId, setInspectedVendorId] = useState(null);
 
-  // Abrir modal de nueva venta automáticamente
+  // Abrir modal de nueva venta o nueva liquidación automáticamente
   const [openNewSaleModal, setOpenNewSaleModal] = useState(false);
+  const [openNewLiquidationModal, setOpenNewLiquidationModal] = useState(false);
 
   // Estado del menú lateral en dispositivos móviles
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -103,6 +109,8 @@ export function App() {
     setLaptops([]);
     setVendorMetrics(null);
     setInspectedVendorId(null);
+    setClosedPeriods([]);
+    initialPeriodSyncedRef.current = false;
     setActiveTab('dashboard');
   }, []);
 
@@ -133,6 +141,28 @@ export function App() {
       console.warn('Error listando usuarios:', err);
     }
   };
+
+  // 1.5 Carga de estado del periodo comercial activo y periodos cerrados
+  const loadPeriodConfig = useCallback(async (syncCurrentMonth = false) => {
+    try {
+      const res = await fetch('/api/commissions/active-period');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.activePeriod) {
+          setActiveOpenPeriod(data.activePeriod);
+          if (syncCurrentMonth || !initialPeriodSyncedRef.current) {
+            initialPeriodSyncedRef.current = true;
+            setCurrentMonth(data.activePeriod);
+          }
+        }
+        if (Array.isArray(data.closedPeriods)) {
+          setClosedPeriods(data.closedPeriods);
+        }
+      }
+    } catch (err) {
+      console.warn('Error consultando periodo activo:', err);
+    }
+  }, []);
 
   // 2. Cargar datos del periodo y usuario activo de manera segura
   const refreshAllData = useCallback(async () => {
@@ -171,6 +201,8 @@ export function App() {
         const rankingArr = Array.isArray(rank) ? rank : (rank.ranking || []);
         setRankingData({
           monthYear: currentMonth,
+          isClosed: Boolean(rank.isClosed),
+          fechaCierre: rank.fechaCierre || null,
           ranking: rankingArr,
           primerLugar: rankingArr[0] || null,
           segundoLugar: rankingArr[1] || null,
@@ -224,13 +256,33 @@ export function App() {
     checkSession();
   }, [handleLogout]);
 
-  // Sincronizar datos cada vez que cambie usuario o periodo
+  // Cargar usuarios y estado del periodo activo al iniciar sesión
   useEffect(() => {
     if (currentUser) {
       loadUsers();
+      loadPeriodConfig(false);
+    }
+  }, [currentUser, loadPeriodConfig]);
+
+  // Sincronizar datos cada vez que cambie usuario o periodo
+  useEffect(() => {
+    if (currentUser) {
       refreshAllData();
     }
   }, [currentUser, currentMonth, inspectedVendorId, refreshAllData]);
+
+  const closedPeriodRecord = closedPeriods.find(p => p.mes_anio === currentMonth) || null;
+  const isCurrentPeriodClosed = Boolean(closedPeriodRecord);
+
+  // Al cerrar un periodo manualmente, el sistema avanza al siguiente periodo abierto y reinicia metas
+  const handlePeriodClosed = async (nextActivePeriod) => {
+    await loadPeriodConfig(false);
+    if (nextActivePeriod) {
+      setActiveOpenPeriod(nextActivePeriod);
+      setCurrentMonth(nextActivePeriod);
+    }
+    await refreshAllData();
+  };
 
   // Inspeccionar portal de vendedor específico (Exclusivo Administrador)
   const handleInspectVendor = (vendorId) => {
@@ -241,11 +293,13 @@ export function App() {
   // Registrar nueva venta
   const handleRegisterSale = async (saleData) => {
     try {
+      const targetPeriod = saleData.periodo_contable || (isCurrentPeriodClosed ? activeOpenPeriod : currentMonth);
       const res = await fetch('/api/sales', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...saleData,
+          periodo_contable: targetPeriod,
           usuario_solicitante_id: currentUser.id
         })
       });
@@ -356,12 +410,14 @@ export function App() {
   // Registrar gasto operativo del mes
   const handleAddExpense = async (expenseData) => {
     try {
+      const targetPeriod = isCurrentPeriodClosed ? activeOpenPeriod : currentMonth;
       const res = await fetch('/api/reports/expenses', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...expenseData,
-          periodo: currentMonth,
+          periodo: targetPeriod,
+          periodo_contable: targetPeriod,
           usuario_id: currentUser.id
         })
       });
@@ -376,7 +432,7 @@ export function App() {
   };
 
   // Control RBAC: Pestañas exclusivas para perfil Administrador
-  const ADMIN_ONLY_TABS = ['dashboard', 'rentabilidad', 'comisiones', 'vendedores', 'reportes', 'auditoria'];
+  const ADMIN_ONLY_TABS = ['dashboard', 'liquidaciones', 'rentabilidad', 'comisiones', 'vendedores', 'reportes', 'auditoria'];
   const effectiveTab = (currentUser?.rol === 'vendedor' && ADMIN_ONLY_TABS.includes(activeTab))
     ? 'mi-portal'
     : activeTab;
@@ -417,6 +473,9 @@ export function App() {
         onLogout={handleLogout}
         currentMonth={currentMonth}
         onChangeMonth={setCurrentMonth}
+        activeOpenPeriod={activeOpenPeriod}
+        isCurrentPeriodClosed={isCurrentPeriodClosed}
+        onGoToActivePeriod={() => setCurrentMonth(activeOpenPeriod)}
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
         motivationAlert={vendorMetrics?.motivationAlert}
       />
@@ -449,6 +508,9 @@ export function App() {
                     if (tab === 'ventas' || tab === 'ventas-nueva' || tab === 'sales') {
                       setActiveTab('ventas');
                       setOpenNewSaleModal(true);
+                    } else if (tab === 'liquidaciones-crear') {
+                      setActiveTab('liquidaciones');
+                      setOpenNewLiquidationModal(true);
                     } else {
                       setActiveTab(tab);
                     }
@@ -491,6 +553,10 @@ export function App() {
                 laptops={laptops}
                 vendors={usersList.filter(u => u.rol === 'vendedor')}
                 currentUser={currentUser}
+                currentMonth={currentMonth}
+                activeOpenPeriod={activeOpenPeriod}
+                isCurrentPeriodClosed={isCurrentPeriodClosed}
+                onGoToActivePeriod={() => setCurrentMonth(activeOpenPeriod)}
                 onRegisterSale={handleRegisterSale}
                 onUpdateStatus={handleUpdateStatus}
                 onDeleteSale={handleDeleteSale}
@@ -528,11 +594,23 @@ export function App() {
               />
             )}
 
+            {/* 5.5. Liquidaciones Manuales por Lote o Equipo (Propietario) */}
+            {effectiveTab === 'liquidaciones' && (
+              <LiquidationsView
+                currentUser={currentUser}
+                onRefresh={refreshAllData}
+                initialOpenModal={openNewLiquidationModal}
+                onResetOpenModal={() => setOpenNewLiquidationModal(false)}
+              />
+            )}
+
             {/* 6. Control de Rentabilidad & Simulador */}
             {(effectiveTab === 'rentabilidad' || effectiveTab === 'profitability') && (
               <ProfitabilityView
                 profitData={profitData}
                 expenses={expenses}
+                isCurrentPeriodClosed={isCurrentPeriodClosed}
+                activeOpenPeriod={activeOpenPeriod}
                 onAddExpense={handleAddExpense}
                 onRefresh={refreshAllData}
               />
@@ -542,6 +620,11 @@ export function App() {
             {(effectiveTab === 'comisiones' || effectiveTab === 'rules') && (
               <CommissionRulesView
                 currentMonth={currentMonth}
+                activeOpenPeriod={activeOpenPeriod}
+                isCurrentPeriodClosed={isCurrentPeriodClosed}
+                closedPeriodRecord={closedPeriodRecord}
+                onChangeMonth={setCurrentMonth}
+                onPeriodClosed={handlePeriodClosed}
                 currentUser={currentUser}
               />
             )}

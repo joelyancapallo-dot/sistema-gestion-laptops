@@ -101,6 +101,16 @@ export function MonthlyReportView({ currentMonth, currentUser }) {
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold mb-2">
             <FileText className="w-3.5 h-3.5" />
             Auditoría & Desempeño Comercial
+            {data.isClosed && (
+              <span className="ml-1 px-2 py-0.5 rounded-full bg-slate-900 text-emerald-300 text-[10px] font-bold">
+                🔒 Sellado
+              </span>
+            )}
+            {!data.isClosed && data.isProrroga && (
+              <span className="ml-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                🟠 En Prórroga
+              </span>
+            )}
           </div>
           <h1 className="text-2xl font-bold text-slate-800">
             Informe Gerencial Mensual — {getMonthName(currentMonth)}

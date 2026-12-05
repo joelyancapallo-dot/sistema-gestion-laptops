@@ -161,7 +161,10 @@ router.get('/', async (req, res) => {
       u_resp.email as responsable_email,
       l.reservado_por, l.fecha_reserva, l.reserva_expira_at, l.cliente_reserva,
       u_res.nombre as reservado_por_nombre,
-      u_res.email as reservado_por_email
+      u_res.email as reservado_por_email,
+      (active_liq.precio_liquidacion IS NOT NULL) as en_oferta,
+      active_liq.precio_liquidacion as precio_oferta,
+      active_liq.liquidacion_nombre
     `;
 
     // Solo el administrador puede ver costos de adquisición y gastos
@@ -169,11 +172,34 @@ router.get('/', async (req, res) => {
       selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base`;
     }
 
+    const LiquidationService = require('../services/liquidationService');
+    const peruToday = LiquidationService.getPeruToday();
+    params.push(peruToday);
+    const peruTodayParam = `$${params.length}`;
+
     const query = `
       SELECT ${selectFields}
       FROM laptops l
       LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
       LEFT JOIN usuarios u_res ON l.reservado_por = u_res.id
+      LEFT JOIN LATERAL (
+        SELECT 
+          ROUND((l.precio_minimo + 50.00)::numeric, 2) AS precio_liquidacion,
+          liq.nombre AS liquidacion_nombre
+        FROM liquidacion_items li
+        JOIN liquidaciones liq ON li.liquidacion_id = liq.id
+        WHERE li.laptop_id = l.id
+          AND li.activo = TRUE
+          AND liq.estado = 'activa'
+          AND ${peruTodayParam}::date >= liq.fecha_inicio
+          AND (
+            liq.modalidad = 'hasta_vender'
+            OR (liq.modalidad = 'por_fechas' AND liq.fecha_fin IS NOT NULL AND ${peruTodayParam}::date <= liq.fecha_fin)
+          )
+          AND (l.precio_minimo + 50.00) < l.precio_sugerido
+        ORDER BY liq.id DESC
+        LIMIT 1
+      ) active_liq ON TRUE
       ${whereClause}
       ORDER BY l.id DESC;
     `;

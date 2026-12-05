@@ -38,7 +38,7 @@ export default function RankingView({ rankingData }) {
 
         <div className="flex items-center space-x-2 text-xs font-semibold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
           <Sparkles className="w-4 h-4 text-amber-500" />
-          <span>Actualización en tiempo real</span>
+          <span>{rankingData.isClosed ? '🔒 Liquidación Sellada' : 'Actualización en tiempo real'}</span>
         </div>
       </div>
 

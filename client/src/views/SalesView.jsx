@@ -13,9 +13,11 @@ import {
   ShieldAlert,
   ArrowRight,
   Info,
-  UserCheck
+  UserCheck,
+  Lock,
+  Clock
 } from 'lucide-react';
-import { formatCurrency, formatDate, getLocalDateString } from '../utils/formatters';
+import { formatCurrency, formatDate, getLocalDateString, getLocalMonthString, getMonthName } from '../utils/formatters';
 import { exportToExcel } from '../utils/exportExcel';
 
 export default function SalesView({ 
@@ -23,6 +25,10 @@ export default function SalesView({
   laptops = [], 
   vendors = [], 
   currentUser, 
+  currentMonth,
+  activeOpenPeriod,
+  isCurrentPeriodClosed = false,
+  onGoToActivePeriod,
   onRegisterSale, 
   onUpdateStatus, 
   onDeleteSale,
@@ -31,6 +37,7 @@ export default function SalesView({
   onResetOpenModal
 }) {
   const isAdmin = currentUser?.rol === 'admin';
+  const isProrroga = !isCurrentPeriodClosed && currentMonth && currentMonth < getLocalMonthString();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedEstado, setSelectedEstado] = useState('');
@@ -132,7 +139,7 @@ export default function SalesView({
     }
 
     try {
-      await onRegisterSale({
+      const result = await onRegisterSale({
         ...formData,
         laptop_id: parseInt(formData.laptop_id, 10),
         vendedor_id: parseInt(formData.vendedor_id, 10),
@@ -140,6 +147,10 @@ export default function SalesView({
         precio_venta_final: precioFinalNum,
         es_excepcion_precio: esMenorAlMinimo
       });
+      if (result && result.success === false) {
+        alert(result.error || 'No se pudo registrar la venta.');
+        return;
+      }
       setIsModalOpen(false);
       // Reset form
       setFormData({
@@ -220,6 +231,10 @@ export default function SalesView({
           {isAdmin && (
             <button
               onClick={() => {
+                if (isCurrentPeriodClosed) {
+                  alert(`El periodo ${currentMonth} está cerrado e inmutable. Vuelve al periodo abierto (${activeOpenPeriod}) para registrar nuevas ventas.`);
+                  return;
+                }
                 setFormData({
                   laptop_id: '',
                   vendedor_id: currentUser.rol === 'vendedor' ? currentUser.id : (vendors[0]?.id || ''),
@@ -233,14 +248,49 @@ export default function SalesView({
                 });
                 setIsModalOpen(true);
               }}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center space-x-1.5"
+              disabled={isCurrentPeriodClosed}
+              className={`px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors flex items-center space-x-1.5 ${
+                isCurrentPeriodClosed
+                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+              title={isCurrentPeriodClosed ? 'Periodo cerrado e inmutable' : 'Registrar una nueva venta'}
             >
-              <Plus className="w-4 h-4" />
-              <span>Registrar Venta</span>
+              {isCurrentPeriodClosed ? <Lock className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              <span>{isCurrentPeriodClosed ? 'Periodo Sellado' : 'Registrar Venta'}</span>
             </button>
           )}
         </div>
       </div>
+
+      {/* Aviso de Periodo Sellado o Prórroga */}
+      {isCurrentPeriodClosed && (
+        <div className="p-3.5 rounded-2xl bg-slate-900 text-slate-100 border border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center space-x-2.5">
+            <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>
+              <strong>Periodo {getMonthName(currentMonth)} Sellado (Inmutable):</strong> Las ventas, montos y comisiones de este mes están congelados y no pueden registrarse, editarse ni eliminarse.
+            </span>
+          </div>
+          {activeOpenPeriod && onGoToActivePeriod && (
+            <button
+              onClick={onGoToActivePeriod}
+              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition-colors shrink-0"
+            >
+              Ir al Periodo Abierto ({activeOpenPeriod})
+            </button>
+          )}
+        </div>
+      )}
+
+      {isProrroga && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center space-x-2.5 text-xs">
+          <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            <strong>Prórroga Activa para {getMonthName(currentMonth)}:</strong> Las ventas que registres hoy conservarán su fecha real de emisión, pero contarán para las metas y liquidaciones de <strong>{getMonthName(currentMonth)}</strong> hasta que presiones «Cerrar Periodo».
+          </span>
+        </div>
+      )}
 
       {/* Filtros de Búsqueda */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
@@ -349,7 +399,12 @@ export default function SalesView({
                         )}
                       </td>
                       <td className="py-3 px-3 text-slate-500 whitespace-nowrap">
-                        {formatDate(sale.fecha_venta)}
+                        <div>{formatDate(sale.fecha_venta)}</div>
+                        {sale.periodo_contable && sale.periodo_contable !== sale.fecha_venta?.slice(0, 7) && (
+                          <span className="inline-block text-[9px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded mt-0.5">
+                            Prórroga {sale.periodo_contable}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <div className="font-bold text-slate-900 flex items-center space-x-1">
@@ -429,7 +484,7 @@ export default function SalesView({
 
                       {/* Acciones de cambio de estado y eliminación */}
                       <td className="py-3 px-3 text-center whitespace-nowrap">
-                        {isAdmin && (
+                        {isAdmin && !isCurrentPeriodClosed && (
                           <div className="flex items-center justify-center space-x-1">
                             {!isAnuladaOrDevuelta && (
                               <>
@@ -467,6 +522,12 @@ export default function SalesView({
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
+                        )}
+                        {isAdmin && isCurrentPeriodClosed && (
+                          <span className="inline-flex items-center space-x-1 text-[10px] text-slate-400 font-semibold" title="Periodo sellado e inmutable">
+                            <Lock className="w-3 h-3 text-rose-400" />
+                            <span>Sellado</span>
+                          </span>
                         )}
                         {!isAdmin && (
                           <span className="text-[10px] text-slate-400 italic">Solo lectura</span>

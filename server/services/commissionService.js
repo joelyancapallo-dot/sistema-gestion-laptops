@@ -1,4 +1,5 @@
 const db = require('../db');
+const PeriodService = require('./periodService');
 
 /**
  * Motor de Comisiones Retroactivas
@@ -73,29 +74,39 @@ class CommissionService {
   }
 
   /**
-   * Calcula estadísticas completas, progreso hacia metas y alertas para un vendedor en un mes
+   * Calcula estadísticas completas, progreso hacia metas y alertas para un vendedor en un periodo.
+   * Si el periodo está cerrado en periodos_cierre, devuelve exclusivamente los valores congelados
+   * e inmutables guardados en el cierre.
    */
   static async getVendorMonthlyMetrics(vendorId, monthYear, clientOrDb = db) {
-    // Si no se especifica monthYear, usar el mes actual 'YYYY-MM'
-    const targetMonth = monthYear || new Date().toISOString().slice(0, 7);
+    const targetMonth = monthYear || await PeriodService.getActivePeriod(clientOrDb);
+    const closedPeriod = await PeriodService.getClosedPeriod(targetMonth, clientOrDb);
 
-    const rules = await this.getActiveRules(clientOrDb);
+    // Usar reglas congeladas si el periodo está cerrado; reglas vivas si está abierto
+    const rules = (closedPeriod && Array.isArray(closedPeriod.reglas_snapshot_json))
+      ? closedPeriod.reglas_snapshot_json
+      : await this.getActiveRules(clientOrDb);
 
-    // Obtener todas las ventas válidas (excluyendo anulada y devuelta)
+    // Obtener todas las ventas válidas del periodo contable (incluyendo prórrogas asignadas al periodo)
     const salesRes = await clientOrDb.query(`
       SELECT v.*, l.marca, l.modelo, l.numero_serie, l.condicion
       FROM ventas v
       JOIN laptops l ON v.laptop_id = l.id
       WHERE v.vendedor_id = $1 
-        AND TO_CHAR(v.fecha_venta, 'YYYY-MM') = $2
+        AND COALESCE(v.periodo_contable, TO_CHAR(v.fecha_venta, 'YYYY-MM')) = $2
         AND v.estado IN ('pagada', 'entregada')
       ORDER BY v.fecha_venta ASC, v.id ASC;
     `, [vendorId, targetMonth]);
 
     const validSales = salesRes.rows;
-    const totalUnits = validSales.length;
 
-    // Calcular totales de ventas y diferencias
+    // Si existe liquidación congelada para este vendedor dentro del cierre del periodo, usarla como fuente inmutable
+    const frozenList = closedPeriod && Array.isArray(closedPeriod.liquidaciones_vendedores_json)
+      ? closedPeriod.liquidaciones_vendedores_json
+      : [];
+    const frozenVendor = frozenList.find(item => String(item.vendedorId) === String(vendorId));
+
+    let totalUnits = validSales.length;
     let totalSalesAmount = 0;
     let totalNegotiationDiff = 0;
     let totalBusinessBaseProfit = 0;
@@ -106,10 +117,26 @@ class CommissionService {
       totalBusinessBaseProfit += parseFloat(sale.ganancia_base_negocio || 0);
     }
 
-    // Calcular comisión retroactiva actual
     const commissionCalc = this.calculateAmount(totalUnits, rules);
-    const totalCommission = commissionCalc.totalCommission;
-    const totalVendorIncome = totalCommission + totalNegotiationDiff;
+    let totalCommission = commissionCalc.totalCommission;
+    let totalVendorIncome = totalCommission + totalNegotiationDiff;
+    let currentRatePerUnit = commissionCalc.ratePerUnit;
+    let currentTierName = commissionCalc.currentTier ? commissionCalc.currentTier.nombre_escala : 'Sin ventas';
+    let isRetroactiveActive = commissionCalc.isRetroactive;
+
+    if (frozenVendor) {
+      totalUnits = parseInt(frozenVendor.laptopsVendidas ?? totalUnits, 10);
+      totalSalesAmount = parseFloat(frozenVendor.totalVendido ?? totalSalesAmount);
+      totalCommission = parseFloat(frozenVendor.comisionLiquidada ?? totalCommission);
+      totalNegotiationDiff = parseFloat(frozenVendor.diferenciasNegociacion ?? totalNegotiationDiff);
+      totalVendorIncome = parseFloat(frozenVendor.totalLiquidado ?? (totalCommission + totalNegotiationDiff));
+      currentRatePerUnit = parseFloat(frozenVendor.tarifaAplicada ?? currentRatePerUnit);
+      if (frozenVendor.nivelComision) currentTierName = frozenVendor.nivelComision;
+      if (typeof frozenVendor.esRetroactivo === 'boolean') isRetroactiveActive = frozenVendor.esRetroactivo;
+      if (frozenVendor.gananciaBaseAportada !== undefined) {
+        totalBusinessBaseProfit = parseFloat(frozenVendor.gananciaBaseAportada);
+      }
+    }
 
     // Metas e Hitos: 21, 25, 30, 40, 50
     const milestones = [21, 25, 30, 40, 50];
@@ -129,67 +156,80 @@ class CommissionService {
     const nextMilestone = milestones.find(m => m > totalUnits) || null;
     const unitsToNext = nextMilestone ? (nextMilestone - totalUnits) : 0;
 
-    // Alerta motivacional de proximidad
+    // Alerta motivacional de proximidad (solo mientras el periodo siga abierto)
     let motivationAlert = null;
-    if (totalUnits >= 18 && totalUnits < 21) {
-      const diffUnits = 21 - totalUnits;
-      const prospectGain = 21 * 50; // S/ 1,050
-      const currentGain = totalCommission; // S/ 450 - S/ 500
-      const jump = prospectGain - currentGain;
-      motivationAlert = {
-        type: 'super_reward',
-        title: '¡A punto de desbloquear la Comisión Retroactiva!',
-        message: `Te faltan solo ${diffUnits} venta${diffUnits > 1 ? 's' : ''} para alcanzar las 21 laptops. ¡Tus 21 unidades pasarán a S/ 50 c/u (S/ 1,050 acumulados, un salto de +S/ ${jump})!`,
-        unitsRemaining: diffUnits,
-        currentRate: commissionCalc.ratePerUnit,
-        nextRate: 50
-      };
-    } else if (nextMilestone && unitsToNext <= 3) {
-      motivationAlert = {
-        type: 'milestone_near',
-        title: `¡Cerca del hito de ${nextMilestone} ventas!`,
-        message: `Estás a solo ${unitsToNext} venta${unitsToNext > 1 ? 's' : ''} de completar el hito de ${nextMilestone} laptops vendidas en el mes.`,
-        unitsRemaining: unitsToNext
-      };
+    if (!closedPeriod) {
+      if (totalUnits >= 18 && totalUnits < 21) {
+        const diffUnits = 21 - totalUnits;
+        const prospectGain = 21 * 50; // S/ 1,050
+        const currentGain = totalCommission;
+        const jump = prospectGain - currentGain;
+        motivationAlert = {
+          type: 'super_reward',
+          title: '¡A punto de desbloquear la Comisión Retroactiva!',
+          message: `Te faltan solo ${diffUnits} venta${diffUnits > 1 ? 's' : ''} para alcanzar las 21 laptops. ¡Tus 21 unidades pasarán a S/ 50 c/u (S/ 1,050 acumulados, un salto de +S/ ${jump})!`,
+          unitsRemaining: diffUnits,
+          currentRate: currentRatePerUnit,
+          nextRate: 50
+        };
+      } else if (nextMilestone && unitsToNext <= 3) {
+        motivationAlert = {
+          type: 'milestone_near',
+          title: `¡Cerca del hito de ${nextMilestone} ventas!`,
+          message: `Estás a solo ${unitsToNext} venta${unitsToNext > 1 ? 's' : ''} de completar el hito de ${nextMilestone} laptops vendidas en el periodo.`,
+          unitsRemaining: unitsToNext
+        };
+      }
     }
 
     return {
       vendorId,
       monthYear: targetMonth,
+      isClosed: Boolean(closedPeriod),
+      fechaCierre: closedPeriod ? closedPeriod.fecha_cierre : null,
       totalUnits,
       totalSalesAmount: Math.round(totalSalesAmount * 100) / 100,
       totalNegotiationDiff: Math.round(totalNegotiationDiff * 100) / 100,
       totalCommission: Math.round(totalCommission * 100) / 100,
       totalVendorIncome: Math.round(totalVendorIncome * 100) / 100,
       totalBusinessBaseProfit: Math.round(totalBusinessBaseProfit * 100) / 100,
-      currentRatePerUnit: commissionCalc.ratePerUnit,
-      currentTierName: commissionCalc.currentTier ? commissionCalc.currentTier.nombre_escala : 'Sin ventas',
-      isRetroactiveActive: commissionCalc.isRetroactive,
+      currentRatePerUnit,
+      currentTierName,
+      isRetroactiveActive,
       nextMilestone,
       unitsToNext,
       milestoneProgress,
       motivationAlert,
-      salesCount: validSales.length
+      salesCount: totalUnits
     };
   }
 
   /**
-   * Recalcula y actualiza la comisión registrada en cada venta del mes para mantener coherencia retroactiva
+   * Recalcula y actualiza la comisión registrada en cada venta del periodo para mantener coherencia retroactiva.
+   * Protegido contra escritura si el periodo ya fue cerrado/sellado.
    */
-  static async syncMonthlyVendorCommissions(vendorId, monthYear, clientOrDb = db) {
-    const targetMonth = monthYear || new Date().toISOString().slice(0, 7);
-    const metrics = await this.getVendorMonthlyMetrics(vendorId, targetMonth, clientOrDb);
+  static async syncMonthlyVendorCommissions(vendorId, monthYear, clientOrDb = db, forceFinalSync = false) {
+    const targetMonth = monthYear || await PeriodService.getActivePeriod(clientOrDb);
 
+    // Blindaje de inmutabilidad: jamás sobrescribir ventas de un periodo ya cerrado
+    if (!forceFinalSync) {
+      const isClosed = await PeriodService.isPeriodClosed(targetMonth, clientOrDb);
+      if (isClosed) {
+        return await this.getVendorMonthlyMetrics(vendorId, targetMonth, clientOrDb);
+      }
+    }
+
+    const metrics = await this.getVendorMonthlyMetrics(vendorId, targetMonth, clientOrDb);
     const unitCommission = metrics.totalUnits > 0 ? (metrics.totalCommission / metrics.totalUnits) : 0;
 
-    // Actualizar cada venta válida del mes con la tasa unitaria retroactiva aplicada
+    // Actualizar cada venta válida del periodo con la tasa unitaria retroactiva aplicada
     await clientOrDb.query(`
       UPDATE ventas
       SET comision_volumen = $1,
           ganancia_neta_negocio = ganancia_base_negocio - $1,
           updated_at = CURRENT_TIMESTAMP
       WHERE vendedor_id = $2 
-        AND TO_CHAR(fecha_venta, 'YYYY-MM') = $3
+        AND COALESCE(periodo_contable, TO_CHAR(fecha_venta, 'YYYY-MM')) = $3
         AND estado IN ('pagada', 'entregada');
     `, [unitCommission, vendorId, targetMonth]);
 
