@@ -6,12 +6,72 @@ const LIQUIDATION_MARGIN = 50.00;
  * Servicio de Liquidaciones Manuales por Lote o por Equipo.
  * Reglas clave:
  * - Solo aplica a las unidades específicas seleccionadas (por ID / número de serie).
- * - Calcula en el servidor el precio de liquidación = precio_minimo + S/ 50.00.
- * - Solo publica oferta si (precio_minimo + 50) < precio_sugerido.
+ * - Calcula en el servidor el precio de liquidación = costo_adquisicion + S/ 50.00 (sin gastos adicionales).
+ * - Solo publica oferta si (costo_adquisicion + 50) < precio_sugerido.
  * - Conserva intacto el precio_sugerido habitual en inventario.
  * - Evalúa vigencias usando la fecha oficial de Perú (America/Lima).
  */
 class LiquidationService {
+  /**
+   * Valida si la laptop tiene un costo de adquisición numérico válido (distingue 0 real de dato faltante)
+   */
+  static hasValidAcquisitionCost(laptop) {
+    if (!laptop) return false;
+    const raw = laptop.costo_adquisicion;
+    if (raw === null || raw === undefined || String(raw).trim() === '') return false;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0;
+  }
+
+  /**
+   * Consulta en el servidor si una laptop tiene una liquidación vigente en este momento (hora Perú)
+   * y devuelve el precio publicado autorizado (costo_adquisicion + S/ 50.00).
+   */
+  static async getActiveOfferForLaptop(laptop, clientOrDb = db) {
+    if (!laptop || !this.hasValidAcquisitionCost(laptop)) return null;
+
+    await this.syncStates(clientOrDb);
+    const peruToday = this.getPeruToday();
+
+    const costoAdquisicion = Number(laptop.costo_adquisicion);
+    const precioHabitual = parseFloat(laptop.precio_sugerido || 0);
+    const precioLiquidacion = Math.round((costoAdquisicion + LIQUIDATION_MARGIN) * 100) / 100;
+
+    if (!(precioLiquidacion < precioHabitual)) {
+      return null;
+    }
+
+    const res = await clientOrDb.query(`
+      SELECT 
+        liq.id AS liquidacion_id,
+        liq.nombre AS liquidacion_nombre,
+        liq.modalidad,
+        liq.fecha_inicio,
+        liq.fecha_fin
+      FROM liquidacion_items li
+      JOIN liquidaciones liq ON li.liquidacion_id = liq.id
+      WHERE li.laptop_id = $1
+        AND li.activo = TRUE
+        AND liq.estado = 'activa'
+        AND $2::date >= liq.fecha_inicio
+        AND (
+          liq.modalidad = 'hasta_vender'
+          OR (liq.modalidad = 'por_fechas' AND liq.fecha_fin IS NOT NULL AND $2::date <= liq.fecha_fin)
+        )
+      ORDER BY liq.id DESC
+      LIMIT 1;
+    `, [laptop.id, peruToday]);
+
+    if (res.rows.length === 0) return null;
+
+    return {
+      ...res.rows[0],
+      costo_adquisicion: costoAdquisicion,
+      precio_habitual: precioHabitual,
+      precio_liquidacion: precioLiquidacion
+    };
+  }
+
   /**
    * Fecha actual en zona horaria America/Lima en formato YYYY-MM-DD
    */
@@ -153,13 +213,20 @@ class LiquidationService {
           );
         }
 
+        if (!this.hasValidAcquisitionCost(laptop)) {
+          throw new Error(
+            `La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) no tiene costo de adquisición registrado. Corrígelo en el Catálogo de laptops antes de publicarla en liquidación.`
+          );
+        }
+
+        const costoAdquisicion = Number(laptop.costo_adquisicion);
         const precioMinimo = parseFloat(laptop.precio_minimo || 0);
         const precioHabitual = parseFloat(laptop.precio_sugerido || 0);
-        const precioLiquidacion = Math.round((precioMinimo + LIQUIDATION_MARGIN) * 100) / 100;
+        const precioLiquidacion = Math.round((costoAdquisicion + LIQUIDATION_MARGIN) * 100) / 100;
 
         if (!(precioLiquidacion < precioHabitual)) {
           throw new Error(
-            `La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) no es elegible: mínimo (S/ ${precioMinimo.toFixed(2)}) + S/ 50.00 = S/ ${precioLiquidacion.toFixed(2)}, que no es menor a su precio habitual (S/ ${precioHabitual.toFixed(2)}).`
+            `La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) no es elegible: costo de adquisición (S/ ${costoAdquisicion.toFixed(2)}) + S/ 50.00 = S/ ${precioLiquidacion.toFixed(2)}, que no es menor a su precio habitual (S/ ${precioHabitual.toFixed(2)}).`
           );
         }
 
@@ -267,10 +334,26 @@ class LiquidationService {
                 'pantalla', l.pantalla,
                 'foto_portada', l.foto_portada,
                 'estado_laptop', l.estado,
+                'costo_adquisicion', l.costo_adquisicion,
+                'falta_costo_adquisicion', (l.costo_adquisicion IS NULL),
                 'precio_minimo', l.precio_minimo,
-                'precio_habitual', l.precio_sugerido,
-                'precio_liquidacion', ROUND((l.precio_minimo + 50.00)::numeric, 2),
-                'elegible', ((l.precio_minimo + 50.00) < l.precio_sugerido),
+                'precio_habitual', CASE
+                  WHEN liq.estado = 'activa' AND li.activo = TRUE THEN l.precio_sugerido
+                  ELSE COALESCE(li.precio_habitual_snapshot, l.precio_sugerido)
+                END,
+                'precio_liquidacion', CASE
+                  WHEN liq.estado = 'activa' AND li.activo = TRUE THEN
+                    CASE
+                      WHEN l.costo_adquisicion IS NOT NULL THEN ROUND((l.costo_adquisicion + 50.00)::numeric, 2)
+                      ELSE NULL
+                    END
+                  ELSE li.precio_liquidacion
+                END,
+                'elegible', CASE
+                  WHEN liq.estado = 'activa' AND li.activo = TRUE THEN
+                    (l.costo_adquisicion IS NOT NULL AND (l.costo_adquisicion + 50.00) < l.precio_sugerido)
+                  ELSE (li.precio_liquidacion < COALESCE(li.precio_habitual_snapshot, l.precio_sugerido))
+                END,
                 'estado_item', li.estado_item,
                 'activo', li.activo,
                 'fecha_salida', li.fecha_salida
@@ -323,9 +406,16 @@ class LiquidationService {
         l.id, l.marca, l.modelo, l.numero_serie, l.condicion,
         l.procesador, l.ram, l.almacenamiento, l.pantalla,
         l.estado, l.foto_portada,
-        l.precio_minimo, l.precio_sugerido,
-        ROUND((l.precio_minimo + 50.00)::numeric, 2) as precio_liquidacion,
-        ((l.precio_minimo + 50.00) < l.precio_sugerido) as es_elegible_precio,
+        l.costo_adquisicion, l.gastos_adquisicion, l.precio_minimo, l.precio_sugerido,
+        (l.costo_adquisicion IS NULL) as falta_costo_adquisicion,
+        CASE
+          WHEN l.costo_adquisicion IS NOT NULL THEN ROUND((l.costo_adquisicion + 50.00)::numeric, 2)
+          ELSE NULL
+        END as precio_liquidacion,
+        CASE
+          WHEN l.costo_adquisicion IS NOT NULL AND (l.costo_adquisicion + 50.00) < l.precio_sugerido THEN TRUE
+          ELSE FALSE
+        END as es_elegible_precio,
         (
           SELECT liq.nombre
           FROM liquidacion_items li
@@ -341,14 +431,28 @@ class LiquidationService {
       ORDER BY l.id ASC;
     `);
 
-    return res.rows.map(r => ({
-      ...r,
-      precio_minimo: parseFloat(r.precio_minimo || 0),
-      precio_sugerido: parseFloat(r.precio_sugerido || 0),
-      precio_liquidacion: parseFloat(r.precio_liquidacion || 0),
-      ahorro: Math.round((parseFloat(r.precio_sugerido || 0) - parseFloat(r.precio_liquidacion || 0)) * 100) / 100,
-      disponible_para_liquidar: Boolean(r.es_elegible_precio) && !r.liquidacion_activa_nombre
-    }));
+    return res.rows.map(r => {
+      const faltaCosto = !this.hasValidAcquisitionCost(r);
+      const costoAdquisicion = faltaCosto ? null : Number(r.costo_adquisicion);
+      const precioSugerido = parseFloat(r.precio_sugerido || 0);
+      const precioLiquidacion = faltaCosto
+        ? null
+        : Math.round((costoAdquisicion + LIQUIDATION_MARGIN) * 100) / 100;
+      const esElegiblePrecio = !faltaCosto && precioLiquidacion < precioSugerido;
+
+      return {
+        ...r,
+        costo_adquisicion: costoAdquisicion,
+        gastos_adquisicion: r.gastos_adquisicion !== null && r.gastos_adquisicion !== undefined ? parseFloat(r.gastos_adquisicion) : null,
+        falta_costo_adquisicion: faltaCosto,
+        precio_minimo: parseFloat(r.precio_minimo || 0),
+        precio_sugerido: precioSugerido,
+        precio_liquidacion: precioLiquidacion,
+        es_elegible_precio: esElegiblePrecio,
+        ahorro: !faltaCosto ? Math.round((precioSugerido - precioLiquidacion) * 100) / 100 : null,
+        disponible_para_liquidar: esElegiblePrecio && !r.liquidacion_activa_nombre
+      };
+    });
   }
 
   /**

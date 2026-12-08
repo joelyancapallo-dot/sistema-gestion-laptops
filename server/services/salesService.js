@@ -118,38 +118,53 @@ class SalesService {
         throw new Error('El precio final de venta debe ser un monto positivo válido.');
       }
 
-      // 2. Control estricto de precios y excepciones
+      // 2. Verificar en el servidor si la unidad tiene una liquidación vigente (hora Perú)
+      const activeOffer = await LiquidationService.getActiveOfferForLaptop(laptop, client);
+      const precioAutorizado = activeOffer ? activeOffer.precio_liquidacion : precioMin;
+
+      // 3. Control estricto de precios y excepciones
       let diferenciaVendedor = 0;
       let autorizadoPor = null;
+      const esVentaBajoAutorizado = precioFinal < precioAutorizado;
 
-      if (precioFinal < precioMin) {
-        // Bloqueo: menor al mínimo
+      if (esVentaBajoAutorizado) {
+        // Bloqueo: menor al precio autorizado (mínimo normal o precio publicado de oferta vigente)
         const isAdmin = currentUser && currentUser.rol === 'admin';
         if (!isAdmin && !es_excepcion_precio) {
-          throw new Error(`No se permite registrar ventas por debajo del precio mínimo autorizado (Mínimo: S/ ${precioMin.toFixed(2)}, Ingresado: S/ ${precioFinal.toFixed(2)}) sin autorización explícita del administrador.`);
+          throw new Error(
+            activeOffer
+              ? `No se permite registrar ventas por debajo del precio publicado en la liquidación vigente (Oferta autorizada: S/ ${precioAutorizado.toFixed(2)}, Ingresado: S/ ${precioFinal.toFixed(2)}) sin autorización explícita del administrador.`
+              : `No se permite registrar ventas por debajo del precio mínimo autorizado (Mínimo: S/ ${precioMin.toFixed(2)}, Ingresado: S/ ${precioFinal.toFixed(2)}) sin autorización explícita del administrador.`
+          );
         }
 
         if (!motivo_excepcion || motivo_excepcion.trim().length === 0) {
-          throw new Error('Para registrar una venta por debajo del precio mínimo se debe indicar obligatoriamente el motivo de la excepción.');
+          throw new Error(
+            activeOffer
+              ? 'Para registrar una venta por debajo del precio de oferta vigente se debe indicar obligatoriamente el motivo de la excepción.'
+              : 'Para registrar una venta por debajo del precio mínimo se debe indicar obligatoriamente el motivo de la excepción.'
+          );
         }
 
         autorizadoPor = isAdmin ? currentUser.id : data.autorizado_por;
         diferenciaVendedor = 0.00; // No genera diferencia positiva
       } else {
-        // 100% de la diferencia sobre el precio mínimo va para el vendedor que concreta la venta
-        diferenciaVendedor = Math.round((precioFinal - precioMin) * 100) / 100;
+        // 100% de la diferencia sobre el precio mínimo habitual va para el vendedor que concreta la venta
+        diferenciaVendedor = precioFinal > precioMin
+          ? Math.round((precioFinal - precioMin) * 100) / 100
+          : 0;
       }
 
-      // 3. Ganancia base del negocio
-      // Base: Precio mínimo menos costos totales del equipo (o precio final si hubo excepción)
+      // 4. Ganancia base del negocio
+      // Base: Precio mínimo (o precio final de liquidación/excepción) menos costos totales del equipo
       const costoTotalEquipo = costoAdq + gastosAdq;
       const basePriceForProfit = Math.min(precioMin, precioFinal);
       const gananciaBaseNegocio = Math.round((basePriceForProfit - costoTotalEquipo) * 100) / 100;
 
-      // 4. Generar código de venta
+      // 5. Generar código de venta
       const codigoVenta = await this.generateSaleCode(client, finalFechaVenta);
 
-      // 5. Insertar la venta
+      // 6. Insertar la venta
       const insertRes = await client.query(`
         INSERT INTO ventas (
           codigo_venta, fecha_venta, periodo_contable, vendedor_id, laptop_id,
@@ -176,8 +191,8 @@ class SalesService {
         gananciaBaseNegocio,
         metodo_pago,
         estado,
-        es_excepcion_precio || precioFinal < precioMin,
-        motivo_excepcion,
+        esVentaBajoAutorizado,
+        esVentaBajoAutorizado ? motivo_excepcion : null,
         autorizadoPor,
         notas
       ]);
@@ -219,9 +234,12 @@ class SalesService {
           responsable_custodia_laptop_id: responsableLaptopId,
           es_venta_cruzada: parseInt(vendedor_id, 10) !== parseInt(responsableLaptopId, 10),
           precioMin,
+          precioAutorizado,
+          enLiquidacion: Boolean(activeOffer),
+          liquidacionId: activeOffer ? activeOffer.liquidacion_id : null,
           precioFinal,
           diferenciaVendedor,
-          esExcepcion: es_excepcion_precio || precioFinal < precioMin
+          esExcepcion: esVentaBajoAutorizado
         })
       ]);
 

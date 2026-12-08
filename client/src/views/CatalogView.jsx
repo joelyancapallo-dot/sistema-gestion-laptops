@@ -44,6 +44,7 @@ export default function CatalogView({
   const [sortBy, setSortBy] = useState('recientes');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingLaptop, setEditingLaptop] = useState(null);
+  const [missingCostWarning, setMissingCostWarning] = useState(false);
 
   // Modal de Galería Ampliada de Fotografías (Visible para Vendedores y Admin)
   const [galleryLaptop, setGalleryLaptop] = useState(null);
@@ -162,6 +163,7 @@ export default function CatalogView({
 
   const openNewModal = async () => {
     setEditingLaptop(null);
+    setMissingCostWarning(false);
     setUploadedFotos([]);
     let nextSerial = 'SN-00001';
     try {
@@ -223,28 +225,58 @@ export default function CatalogView({
     }
   };
 
-  const openEditModal = (laptop) => {
-    setEditingLaptop(laptop);
+  const openEditModal = async (laptop) => {
+    let source = laptop;
+    if (isAdmin && laptop?.id) {
+      try {
+        const res = await fetch(`/api/laptops/${laptop.id}`);
+        if (res.ok) {
+          const fresh = await res.json();
+          if (fresh && fresh.id) {
+            source = fresh;
+          }
+        }
+      } catch (err) {
+        console.warn('No se pudo consultar el detalle privado actualizado de la laptop:', err);
+      }
+    }
+
+    const hasCosto =
+      source.costo_adquisicion !== undefined &&
+      source.costo_adquisicion !== null &&
+      String(source.costo_adquisicion).trim() !== '';
+    const costoParsed = hasCosto ? Number(source.costo_adquisicion) : NaN;
+    const costoValido = hasCosto && Number.isFinite(costoParsed);
+
+    const hasGastos =
+      source.gastos_adquisicion !== undefined &&
+      source.gastos_adquisicion !== null &&
+      String(source.gastos_adquisicion).trim() !== '';
+    const gastosParsed = hasGastos ? Number(source.gastos_adquisicion) : NaN;
+    const gastosValido = hasGastos && Number.isFinite(gastosParsed);
+
+    setMissingCostWarning(!costoValido);
+    setEditingLaptop(source);
     setUploadedFotos(
-      Array.isArray(laptop.imagenes) && laptop.imagenes.length > 0
-        ? [...laptop.imagenes]
-        : (laptop.foto_portada ? [{ url: laptop.foto_portada, nombre_archivo: 'Portada', es_portada: true }] : [])
+      Array.isArray(source.imagenes) && source.imagenes.length > 0
+        ? [...source.imagenes]
+        : (source.foto_portada ? [{ url: source.foto_portada, nombre_archivo: 'Portada', es_portada: true }] : [])
     );
     setFormData({
-      marca: laptop.marca,
-      modelo: laptop.modelo,
-      numero_serie: laptop.numero_serie,
-      condicion: laptop.condicion,
-      procesador: laptop.procesador || '',
-      ram: laptop.ram || '',
-      almacenamiento: laptop.almacenamiento || '',
-      pantalla: laptop.pantalla || '15.6" FHD',
-      costo_adquisicion: laptop.costo_adquisicion || '',
-      gastos_adquisicion: laptop.gastos_adquisicion || '15.00',
-      precio_minimo: laptop.precio_minimo,
-      precio_sugerido: laptop.precio_sugerido,
-      estado: laptop.estado,
-      responsable_id: laptop.responsable_id || vendors[0]?.id || ''
+      marca: source.marca,
+      modelo: source.modelo,
+      numero_serie: source.numero_serie,
+      condicion: source.condicion,
+      procesador: source.procesador || '',
+      ram: source.ram || '',
+      almacenamiento: source.almacenamiento || '',
+      pantalla: source.pantalla || '15.6" FHD',
+      costo_adquisicion: costoValido ? costoParsed.toFixed(2) : '',
+      gastos_adquisicion: gastosValido ? gastosParsed.toFixed(2) : '15.00',
+      precio_minimo: source.precio_minimo,
+      precio_sugerido: source.precio_sugerido,
+      estado: source.estado,
+      responsable_id: source.responsable_id || vendors[0]?.id || ''
     });
     setIsModalOpen(true);
   };
@@ -371,11 +403,16 @@ export default function CatalogView({
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      await onSaveLaptop({
+      const payload = {
         ...formData,
         fotos: uploadedFotos,
         imagenes: uploadedFotos
-      }, !!editingLaptop, editingLaptop ? editingLaptop.id : null);
+      };
+      if (editingLaptop && String(formData.costo_adquisicion).trim() === '') {
+        delete payload.costo_adquisicion;
+      }
+      const result = await onSaveLaptop(payload, !!editingLaptop, editingLaptop ? editingLaptop.id : null);
+      if (result && result.success === false) return;
       setIsModalOpen(false);
     } catch (err) {
       alert('Error guardando laptop: ' + err.message);
@@ -575,8 +612,9 @@ export default function CatalogView({
           filteredLaptops.map((l) => {
             const isDisponible = l.estado === 'disponible';
             const isReservada = l.estado === 'reservada';
-            const costoTotal = parseFloat(l.costo_adquisicion || 0) + parseFloat(l.gastos_adquisicion || 0);
-            const gananciaBase = parseFloat(l.precio_minimo) - costoTotal;
+            const hasCostoAdq = l.costo_adquisicion !== undefined && l.costo_adquisicion !== null && String(l.costo_adquisicion).trim() !== '';
+            const costoTotal = hasCostoAdq ? (parseFloat(l.costo_adquisicion) + parseFloat(l.gastos_adquisicion || 0)) : null;
+            const gananciaBase = costoTotal !== null ? (parseFloat(l.precio_minimo) - costoTotal) : null;
 
             return (
               <div 
@@ -779,11 +817,13 @@ export default function CatalogView({
                     <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-100 text-[11px] space-y-0.5">
                       <div className="flex justify-between text-slate-600">
                         <span>Costo Total Equipo:</span>
-                        <span className="font-medium">{formatCurrency(costoTotal)}</span>
+                        <span className="font-medium">
+                          {costoTotal !== null ? formatCurrency(costoTotal) : <span className="text-amber-700 font-bold">Falta costo</span>}
+                        </span>
                       </div>
                       <div className="flex justify-between font-bold text-emerald-800 pt-0.5 border-t border-emerald-200/60">
                         <span>Ganancia Base Negocio:</span>
-                        <span>+{formatCurrency(gananciaBase)}</span>
+                        <span>{gananciaBase !== null ? `+${formatCurrency(gananciaBase)}` : '—'}</span>
                       </div>
                     </div>
                   )}
@@ -996,17 +1036,31 @@ export default function CatalogView({
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">Costo Adquisición (S/) *</label>
+                    <label className="font-bold text-slate-700 block mb-1">Costo de adquisición (S/) *</label>
                     <input 
                       type="number" 
                       step="0.01" 
-                      required
-                      placeholder="0.00" 
+                      min="0"
+                      required={!editingLaptop || !missingCostWarning}
+                      placeholder={editingLaptop && missingCostWarning ? 'Dato faltante' : '0.00'} 
                       value={formData.costo_adquisicion} 
-                      onChange={(e) => setFormData({ ...formData, costo_adquisicion: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormData({ ...formData, costo_adquisicion: val });
+                        if (String(val).trim() !== '') setMissingCostWarning(false);
+                      }}
                       onBlur={() => handleBlurDecimal('costo_adquisicion')}
-                      className="w-full p-2 border border-slate-300 rounded-xl font-bold"
+                      className={`w-full p-2 border rounded-xl font-bold ${
+                        editingLaptop && missingCostWarning && String(formData.costo_adquisicion).trim() === ''
+                          ? 'border-amber-400 bg-amber-50/60'
+                          : 'border-slate-300'
+                      }`}
                     />
+                    {editingLaptop && missingCostWarning && String(formData.costo_adquisicion).trim() === '' && (
+                      <p className="text-[10px] text-amber-700 font-semibold mt-1">
+                        Falta registrar el costo de adquisición de esta unidad (ingresa 0.00 solo si su costo real fue cero).
+                      </p>
+                    )}
                   </div>
 
                   <div>

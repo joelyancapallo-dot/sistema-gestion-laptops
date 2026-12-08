@@ -250,7 +250,7 @@ export default function LiquidationsView({
             Liquidaciones Manuales por Lote o Equipo
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Selecciona unidades específicas por número de serie. El precio de liquidación se calcula en servidor (Mínimo + S/ 50.00) sin alterar tu inventario ni exponer mínimos al cliente.
+            Selecciona unidades específicas por número de serie. El precio de liquidación se calcula en servidor (Costo de adquisición + S/ 50.00, sin incluir gastos adicionales) sin alterar tu inventario ni exponer costos al cliente.
           </p>
         </div>
 
@@ -356,8 +356,8 @@ export default function LiquidationsView({
                         <th className="py-2.5 px-4">N° Serie</th>
                         <th className="py-2.5 px-4">Laptop & Specs</th>
                         <th className="py-2.5 px-4 text-right">Precio Habitual</th>
-                        <th className="py-2.5 px-4 text-right">Mínimo Interno</th>
-                        <th className="py-2.5 px-4 text-right text-rose-700">Precio Liquidación (Mín + S/ 50)</th>
+                        <th className="py-2.5 px-4 text-right">Costo Adquisición</th>
+                        <th className="py-2.5 px-4 text-right text-rose-700">Precio Liquidación (Costo + S/ 50)</th>
                         <th className="py-2.5 px-4 text-center">Estado</th>
                         <th className="py-2.5 px-4 text-right">Control</th>
                       </tr>
@@ -366,6 +366,7 @@ export default function LiquidationsView({
                       {liq.items.map(item => {
                         const isItemActive = item.activo && ['disponible', 'reservada'].includes(item.estado_laptop);
                         const isSold = item.estado_item === 'vendida' || item.estado_laptop === 'vendida';
+                        const faltaCosto = Boolean(item.falta_costo_adquisicion) || item.costo_adquisicion === null || item.costo_adquisicion === undefined;
                         return (
                           <tr key={item.id} className={!isItemActive ? 'bg-slate-50/70 opacity-65' : 'hover:bg-slate-50'}>
                             <td className="py-2.5 px-4 font-mono font-bold text-slate-800">{item.numero_serie}</td>
@@ -379,11 +380,21 @@ export default function LiquidationsView({
                               {formatCurrency(item.precio_habitual)}
                             </td>
                             <td className="py-2.5 px-4 text-right text-slate-600 font-medium">
-                              {formatCurrency(item.precio_minimo)}
+                              {faltaCosto ? (
+                                <span className="text-amber-700 font-bold">Falta costo</span>
+                              ) : (
+                                formatCurrency(item.costo_adquisicion)
+                              )}
                             </td>
                             <td className="py-2.5 px-4 text-right font-black text-rose-600 text-sm">
-                              {formatCurrency(item.precio_liquidacion)}
-                              {!item.elegible && (
+                              {item.precio_liquidacion !== null && item.precio_liquidacion !== undefined
+                                ? formatCurrency(item.precio_liquidacion)
+                                : <span className="text-amber-700 text-xs font-bold">Pendiente</span>}
+                              {faltaCosto ? (
+                                <span className="block text-[10px] text-amber-700 font-semibold">
+                                  Falta costo de adquisición (corrígelo en Catálogo)
+                                </span>
+                              ) : !item.elegible && (
                                 <span className="block text-[10px] text-amber-600 font-semibold">
                                   No publicada (no menor al habitual)
                                 </span>
@@ -497,7 +508,7 @@ export default function LiquidationsView({
                 <div>
                   <h2 className="font-black text-base text-slate-900">Crear liquidación</h2>
                   <p className="text-xs text-slate-500">
-                    Marca las unidades sobrantes por número de serie. El precio de oferta se calculará automáticamente en el servidor (Mínimo + S/ 50.00).
+                    Marca las unidades sobrantes por número de serie. El precio de oferta se calculará automáticamente en el servidor (Costo de adquisición + S/ 50.00, sin incluir gastos adicionales).
                   </p>
                 </div>
               </div>
@@ -633,6 +644,20 @@ export default function LiquidationsView({
                   </div>
                 </div>
 
+                {eligibleLaptops.some(l => l.falta_costo_adquisicion) && (
+                  <div className="p-3 bg-amber-50 border-b border-amber-200 flex items-start gap-2 text-xs text-amber-900">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong>Unidades sin costo de adquisición:</strong>{' '}
+                      {eligibleLaptops
+                        .filter(l => l.falta_costo_adquisicion)
+                        .map(l => `${l.numero_serie} (${l.marca} ${l.modelo})`)
+                        .join(', ')}
+                      . Registra su costo en <strong>Catálogo de laptops → Editar</strong> antes de publicarlas en liquidación.
+                    </div>
+                  </div>
+                )}
+
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
                   {filteredEligible.length === 0 ? (
                     <div className="p-8 text-center text-slate-400">
@@ -642,12 +667,13 @@ export default function LiquidationsView({
                     filteredEligible.map(l => {
                       const isChecked = selectedLaptopIds.includes(l.id);
                       const disabled = !l.disponible_para_liquidar;
+                      const faltaCosto = Boolean(l.falta_costo_adquisicion);
                       return (
                         <label
                           key={l.id}
                           className={`flex items-center justify-between p-3 gap-3 transition-colors ${
                             disabled
-                              ? 'bg-slate-50 opacity-60 cursor-not-allowed'
+                              ? 'bg-slate-50 opacity-70 cursor-not-allowed'
                               : isChecked
                                 ? 'bg-rose-50/70 cursor-pointer'
                                 : 'hover:bg-slate-50 cursor-pointer'
@@ -681,9 +707,13 @@ export default function LiquidationsView({
                                   Ya en campaña activa: {l.liquidacion_activa_nombre}
                                 </span>
                               )}
-                              {!l.es_elegible_precio && (
+                              {faltaCosto ? (
+                                <span className="inline-block text-[10px] font-bold text-amber-700 mt-0.5">
+                                  ⚠ Falta costo de adquisición: corrígelo en Catálogo de laptops antes de publicar
+                                </span>
+                              ) : !l.es_elegible_precio && (
                                 <span className="inline-block text-[10px] font-bold text-rose-600 mt-0.5">
-                                  No elegible: Mínimo + S/ 50 ({formatCurrency(l.precio_liquidacion)}) no es menor al precio habitual ({formatCurrency(l.precio_sugerido)})
+                                  No elegible: Costo Adq. + S/ 50 ({formatCurrency(l.precio_liquidacion)}) no es menor al precio habitual ({formatCurrency(l.precio_sugerido)})
                                 </span>
                               )}
                             </div>
@@ -691,10 +721,13 @@ export default function LiquidationsView({
 
                           <div className="text-right shrink-0">
                             <div className="text-[10px] text-slate-400">
-                              Habitual: <span className="line-through">{formatCurrency(l.precio_sugerido)}</span> · Mín: {formatCurrency(l.precio_minimo)}
+                              Habitual: <span className="line-through">{formatCurrency(l.precio_sugerido)}</span> · Costo Adq.:{' '}
+                              {faltaCosto ? <strong className="text-amber-700">Sin registrar</strong> : formatCurrency(l.costo_adquisicion)}
                             </div>
-                            <div className={`font-black text-sm ${l.es_elegible_precio ? 'text-rose-600' : 'text-slate-400'}`}>
-                              Liquidación: {formatCurrency(l.precio_liquidacion)}
+                            <div className={`font-black text-sm ${!faltaCosto && l.es_elegible_precio ? 'text-rose-600' : 'text-slate-400'}`}>
+                              {faltaCosto
+                                ? 'Liquidación: Requiere costo'
+                                : `Liquidación: ${formatCurrency(l.precio_liquidacion)}`}
                             </div>
                           </div>
                         </label>

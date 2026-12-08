@@ -154,8 +154,8 @@ export default function PublicCatalogView({ onGoToLogin }) {
     const precioHabitual = parseFloat(laptop.precio_sugerido || 0);
     const precioVigente = parseFloat(laptop.precio_vigente ?? laptop.precio_sugerido ?? 0);
     const priceLine = laptop.en_oferta
-      ? `🔥 *OFERTA:* Antes S/ ${precioHabitual.toFixed(2)} · *Ahora S/ ${precioVigente.toFixed(2)}*`
-      : `💵 *Precio:* S/ ${precioVigente.toFixed(2)}`;
+      ? `🔥 *OFERTA:* Antes ${formatCurrency(precioHabitual)} · *Ahora ${formatCurrency(precioVigente)}*`
+      : `💵 *Precio:* ${formatCurrency(precioVigente)}`;
 
     const msg = `Hola LaptopPRO 👋, estoy interesado en la siguiente laptop de su catálogo web:%0A%0A` +
       `💻 *${laptop.marca} ${laptop.modelo}*%0A` +

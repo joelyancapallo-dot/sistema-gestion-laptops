@@ -82,10 +82,13 @@ export default function SalesView({
   // Laptop seleccionada en el formulario
   const selectedLaptop = laptops.find(l => l.id === parseInt(formData.laptop_id, 10)) || null;
   const precioMin = selectedLaptop ? parseFloat(selectedLaptop.precio_minimo) : 0;
+  const hasActiveOffer = Boolean(selectedLaptop?.en_oferta && selectedLaptop?.precio_oferta != null);
+  const precioOferta = hasActiveOffer ? parseFloat(selectedLaptop.precio_oferta) : null;
+  const precioAutorizadoMin = hasActiveOffer ? precioOferta : precioMin;
   const precioFinalNum = parseFloat(formData.precio_venta_final || 0);
 
   // Cálculos en vivo en el modal
-  const esMenorAlMinimo = selectedLaptop && precioFinalNum > 0 && precioFinalNum < precioMin;
+  const esMenorAlAutorizado = selectedLaptop && precioFinalNum > 0 && precioFinalNum < precioAutorizadoMin;
   const diferenciaVendedorCalculada = selectedLaptop && precioFinalNum > precioMin 
     ? Math.round((precioFinalNum - precioMin) * 100) / 100 
     : 0;
@@ -128,13 +131,21 @@ export default function SalesView({
       return;
     }
 
-    if (esMenorAlMinimo && !isAdmin && !formData.es_excepcion_precio) {
-      alert(`El precio final ingresado (S/ ${precioFinalNum.toFixed(2)}) es menor al precio mínimo autorizado (S/ ${precioMin.toFixed(2)}). Requiere autorización de excepción del administrador.`);
+    if (esMenorAlAutorizado && !isAdmin && !formData.es_excepcion_precio) {
+      alert(
+        hasActiveOffer
+          ? `El precio final ingresado (S/ ${precioFinalNum.toFixed(2)}) es menor al precio de oferta publicado (S/ ${precioAutorizadoMin.toFixed(2)}). Requiere autorización de excepción del administrador.`
+          : `El precio final ingresado (S/ ${precioFinalNum.toFixed(2)}) es menor al precio mínimo autorizado (S/ ${precioMin.toFixed(2)}). Requiere autorización de excepción del administrador.`
+      );
       return;
     }
 
-    if (esMenorAlMinimo && (!formData.motivo_excepcion || formData.motivo_excepcion.trim().length === 0)) {
-      alert('Para registrar una venta por debajo del precio mínimo es obligatorio indicar el motivo de la excepción.');
+    if (esMenorAlAutorizado && (!formData.motivo_excepcion || formData.motivo_excepcion.trim().length === 0)) {
+      alert(
+        hasActiveOffer
+          ? 'Para registrar una venta por debajo del precio de oferta vigente es obligatorio indicar el motivo de la excepción.'
+          : 'Para registrar una venta por debajo del precio mínimo es obligatorio indicar el motivo de la excepción.'
+      );
       return;
     }
 
@@ -145,7 +156,7 @@ export default function SalesView({
         vendedor_id: parseInt(formData.vendedor_id, 10),
         responsable_laptop_id: selectedLaptop ? selectedLaptop.responsable_id : null,
         precio_venta_final: precioFinalNum,
-        es_excepcion_precio: esMenorAlMinimo
+        es_excepcion_precio: esMenorAlAutorizado
       });
       if (result && result.success === false) {
         alert(result.error || 'No se pudo registrar la venta.');
@@ -596,10 +607,15 @@ export default function SalesView({
                   onChange={(e) => {
                     const lId = e.target.value;
                     const found = laptops.find(l => l.id === parseInt(lId, 10));
+                    const defaultPrice = found
+                      ? (found.en_oferta && found.precio_oferta != null
+                          ? parseFloat(found.precio_oferta).toFixed(2)
+                          : (found.precio_minimo != null ? parseFloat(found.precio_minimo).toFixed(2) : ''))
+                      : '';
                     setFormData({
                       ...formData,
                       laptop_id: lId,
-                      precio_venta_final: found && found.precio_minimo != null ? parseFloat(found.precio_minimo).toFixed(2) : '',
+                      precio_venta_final: defaultPrice,
                       es_excepcion_precio: false,
                       motivo_excepcion: ''
                     });
@@ -609,7 +625,7 @@ export default function SalesView({
                   <option value="">-- Elige una laptop en stock --</option>
                   {laptops.filter(l => l.estado === 'disponible' || l.estado === 'reservada').map(l => (
                     <option key={l.id} value={l.id}>
-                      {l.marca} {l.modelo} ({l.condicion}) - Serie: {l.numero_serie} | Mínimo: S/ {parseFloat(l.precio_minimo).toFixed(2)}{l.estado === 'reservada' ? ` [RESERVADA por ${l.reservado_por_nombre || 'Vendedor'}]` : ''}
+                      {l.marca} {l.modelo} ({l.condicion}) - Serie: {l.numero_serie} | {l.en_oferta && l.precio_oferta != null ? `OFERTA: S/ ${parseFloat(l.precio_oferta).toFixed(2)} (Mín: S/ ${parseFloat(l.precio_minimo).toFixed(2)})` : `Mínimo: S/ ${parseFloat(l.precio_minimo).toFixed(2)}`}{l.estado === 'reservada' ? ` [RESERVADA por ${l.reservado_por_nombre || 'Vendedor'}]` : ''}
                     </option>
                   ))}
                 </select>
@@ -643,6 +659,12 @@ export default function SalesView({
                     <span className="text-blue-700">Precio Mínimo Autorizado:</span>
                     <span className="text-blue-800 font-extrabold">{formatCurrency(selectedLaptop.precio_minimo)}</span>
                   </div>
+                  {hasActiveOffer && (
+                    <div className="flex justify-between items-center py-1 px-2 rounded-lg bg-rose-50 border border-rose-200 font-bold">
+                      <span className="text-rose-700">🔥 Oferta Liquidación Vigente Autorizada:</span>
+                      <span className="text-rose-700 font-black">{formatCurrency(precioOferta)}</span>
+                    </div>
+                  )}
                   {isAdmin && (
                     <div className="flex justify-between text-[11px] text-slate-500">
                       <span>Costo Total Negocio (Adq. + Gastos):</span>
@@ -704,8 +726,10 @@ export default function SalesView({
                 <label className="font-bold text-slate-700 flex items-center justify-between mb-1">
                   <span>3. Precio Final Negociado con el Cliente (S/) *</span>
                   {selectedLaptop && (
-                    <span className="text-[11px] font-semibold text-blue-600">
-                      Sugerido (Mínimo): S/ {parseFloat(selectedLaptop.precio_minimo).toFixed(2)}
+                    <span className={`text-[11px] font-semibold ${hasActiveOffer ? 'text-rose-600' : 'text-blue-600'}`}>
+                      {hasActiveOffer
+                        ? `Oferta autorizada: S/ ${precioAutorizadoMin.toFixed(2)}`
+                        : `Sugerido (Mínimo): S/ ${parseFloat(selectedLaptop.precio_minimo).toFixed(2)}`}
                     </span>
                   )}
                 </label>
@@ -715,7 +739,7 @@ export default function SalesView({
                     type="number"
                     step="0.01"
                     required
-                    placeholder={selectedLaptop ? parseFloat(selectedLaptop.precio_minimo).toFixed(2) : "Ej: 950.00"}
+                    placeholder={selectedLaptop ? precioAutorizadoMin.toFixed(2) : "Ej: 950.00"}
                     value={formData.precio_venta_final}
                     onChange={(e) => setFormData({ ...formData, precio_venta_final: e.target.value })}
                     onBlur={() => {
@@ -735,6 +759,23 @@ export default function SalesView({
               {/* Panel de Cálculo en Vivo de Diferencia de Negociación */}
               {selectedLaptop && precioFinalNum > 0 && (
                 <div>
+                  {hasActiveOffer && !esMenorAlAutorizado && precioFinalNum <= precioMin && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 mb-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold flex items-center space-x-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-rose-600" />
+                          <span>Precio de Oferta en Liquidación Autorizado</span>
+                        </span>
+                        <span className="text-sm font-black text-rose-700">
+                          {formatCurrency(precioFinalNum)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-rose-800/90 mt-1">
+                        El precio publicado de la campaña ({formatCurrency(precioOferta)}) está autorizado por el administrador y no requiere excepción de precio.
+                      </p>
+                    </div>
+                  )}
+
                   {precioFinalNum > precioMin && (
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
                       <div className="flex items-center justify-between">
@@ -752,14 +793,20 @@ export default function SalesView({
                     </div>
                   )}
 
-                  {esMenorAlMinimo && (
+                  {esMenorAlAutorizado && (
                     <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-950 space-y-2">
                       <div className="flex items-start space-x-2">
                         <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
                         <div>
-                          <p className="font-bold text-red-700">Precio por debajo del mínimo autorizado</p>
+                          <p className="font-bold text-red-700">
+                            {hasActiveOffer
+                              ? 'Precio por debajo de la oferta de liquidación'
+                              : 'Precio por debajo del mínimo autorizado'}
+                          </p>
                           <p className="text-[11px] text-red-800/90">
-                            El precio mínimo es S/ {precioMin.toFixed(2)}. No se permite registrar ventas inferiores sin autorización del administrador.
+                            {hasActiveOffer
+                              ? `El precio autorizado por la liquidación vigente es S/ ${precioAutorizadoMin.toFixed(2)}. No se permite cobrar menos que la oferta sin autorización administrativa.`
+                              : `El precio mínimo es S/ ${precioMin.toFixed(2)}. No se permite registrar ventas inferiores sin autorización del administrador.`}
                           </p>
                         </div>
                       </div>

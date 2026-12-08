@@ -181,7 +181,7 @@ export function App() {
         safeFetch(`/api/reports/profitability?periodo=${currentMonth}`, null),
         safeFetch(`/api/reports/expenses?periodo=${currentMonth}`, []),
         safeFetch(`/api/sales?periodo=${currentMonth}`, []),
-        safeFetch('/api/laptops', [])
+        safeFetch(currentUser?.rol === 'admin' ? '/api/laptops?rol=admin' : '/api/laptops', [])
       ];
 
       // Si hay un vendedor a evaluar (o usuario es vendedor)

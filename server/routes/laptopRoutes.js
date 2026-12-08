@@ -167,8 +167,9 @@ router.get('/', async (req, res) => {
       active_liq.liquidacion_nombre
     `;
 
-    // Solo el administrador puede ver costos de adquisición y gastos
-    if (rol === 'admin') {
+    // Solo el administrador autenticado puede ver costos de adquisición y gastos
+    const isAdmin = checkAdminRole(req);
+    if (isAdmin) {
       selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base`;
     }
 
@@ -184,19 +185,20 @@ router.get('/', async (req, res) => {
       LEFT JOIN usuarios u_res ON l.reservado_por = u_res.id
       LEFT JOIN LATERAL (
         SELECT 
-          ROUND((l.precio_minimo + 50.00)::numeric, 2) AS precio_liquidacion,
+          ROUND((l.costo_adquisicion + 50.00)::numeric, 2) AS precio_liquidacion,
           liq.nombre AS liquidacion_nombre
         FROM liquidacion_items li
         JOIN liquidaciones liq ON li.liquidacion_id = liq.id
         WHERE li.laptop_id = l.id
           AND li.activo = TRUE
           AND liq.estado = 'activa'
+          AND l.costo_adquisicion IS NOT NULL
           AND ${peruTodayParam}::date >= liq.fecha_inicio
           AND (
             liq.modalidad = 'hasta_vender'
             OR (liq.modalidad = 'por_fechas' AND liq.fecha_fin IS NOT NULL AND ${peruTodayParam}::date <= liq.fecha_fin)
           )
-          AND (l.precio_minimo + 50.00) < l.precio_sugerido
+          AND (l.costo_adquisicion + 50.00) < l.precio_sugerido
         ORDER BY liq.id DESC
         LIMIT 1
       ) active_liq ON TRUE
@@ -235,6 +237,61 @@ router.get('/next-serial', async (req, res) => {
   }
 });
 
+// Obtener ficha privada de una laptop por ID (costo_adquisicion estrictamente solo para Administrador)
+router.get('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const isAdmin = checkAdminRole(req);
+
+    let selectFields = `
+      l.id, l.marca, l.modelo, l.numero_serie, l.condicion,
+      l.procesador, l.ram, l.almacenamiento, l.pantalla,
+      l.precio_minimo, l.precio_sugerido, l.estado, l.created_at, l.updated_at,
+      l.responsable_id, l.fecha_asignacion_responsable,
+      l.foto_portada, COALESCE(l.publicado, TRUE) as publicado,
+      COALESCE(
+        (
+          SELECT json_agg(
+            json_build_object(
+              'id', img.id,
+              'url', img.url,
+              'nombre_archivo', img.nombre_archivo,
+              'es_portada', img.es_portada,
+              'orden', img.orden
+            ) ORDER BY img.es_portada DESC, img.orden ASC, img.id ASC
+          )
+          FROM laptop_imagenes img
+          WHERE img.laptop_id = l.id
+        ),
+        '[]'::json
+      ) as imagenes,
+      u_resp.nombre as responsable_nombre,
+      u_resp.email as responsable_email
+    `;
+
+    if (isAdmin) {
+      selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base`;
+    }
+
+    const result = await db.query(`
+      SELECT ${selectFields}
+      FROM laptops l
+      LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
+      WHERE l.id = $1
+      LIMIT 1;
+    `, [id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Laptop no encontrada.' });
+    }
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error('Error consultando detalle de laptop:', err);
+    res.status(500).json({ error: 'Error al consultar laptop.' });
+  }
+});
+
 // Registrar nueva laptop con asignación de vendedor responsable de custodia física
 router.post('/', async (req, res) => {
   const client = await db.pool.connect();
@@ -256,10 +313,19 @@ router.post('/', async (req, res) => {
       usuario_id
     } = req.body;
 
-    if (!marca || !modelo || !condicion || !costo_adquisicion || !precio_minimo || !precio_sugerido) {
+    const hasCostoAdq = costo_adquisicion !== undefined && costo_adquisicion !== null && String(costo_adquisicion).trim() !== '';
+    const hasPrecioMin = precio_minimo !== undefined && precio_minimo !== null && String(precio_minimo).trim() !== '';
+    const hasPrecioSug = precio_sugerido !== undefined && precio_sugerido !== null && String(precio_sugerido).trim() !== '';
+
+    if (!marca || !modelo || !condicion || !hasCostoAdq || !hasPrecioMin || !hasPrecioSug) {
       return res.status(400).json({ 
         error: 'Marca, modelo, condición, costo, precio mínimo y sugerido son obligatorios.' 
       });
+    }
+
+    const costoAdqNum = parseFloat(costo_adquisicion);
+    if (!Number.isFinite(costoAdqNum) || costoAdqNum < 0) {
+      return res.status(400).json({ error: 'El costo de adquisición debe ser un monto numérico válido mayor o igual a cero.' });
     }
 
     // Gasto adicional predeterminado en S/ 15.00 si no se ingresa
@@ -267,7 +333,7 @@ router.post('/', async (req, res) => {
       ? parseFloat(gastos_adquisicion)
       : 15.00;
 
-    const costoTotal = parseFloat(costo_adquisicion) + finalGastos;
+    const costoTotal = costoAdqNum + finalGastos;
     const minPrice = parseFloat(precio_minimo);
 
     if (minPrice < costoTotal) {
@@ -440,6 +506,30 @@ router.put('/:id', async (req, res) => {
       responsable_id
     } = req.body;
 
+    const parseOptionalNum = (val) => {
+      if (val === undefined || val === null || String(val).trim() === '') return null;
+      const num = Number(val);
+      return Number.isFinite(num) ? num : NaN;
+    };
+
+    const parsedCostoAdq = parseOptionalNum(costo_adquisicion);
+    const parsedGastosAdq = parseOptionalNum(gastos_adquisicion);
+    const parsedPrecioMin = parseOptionalNum(precio_minimo);
+    const parsedPrecioSug = parseOptionalNum(precio_sugerido);
+
+    if (Number.isNaN(parsedCostoAdq) || (parsedCostoAdq !== null && parsedCostoAdq < 0)) {
+      return res.status(400).json({ error: 'El costo de adquisición ingresado no es válido.' });
+    }
+    if (Number.isNaN(parsedGastosAdq) || (parsedGastosAdq !== null && parsedGastosAdq < 0)) {
+      return res.status(400).json({ error: 'Los gastos adicionales ingresados no son válidos.' });
+    }
+    if (Number.isNaN(parsedPrecioMin) || (parsedPrecioMin !== null && parsedPrecioMin <= 0)) {
+      return res.status(400).json({ error: 'El precio mínimo ingresado no es válido.' });
+    }
+    if (Number.isNaN(parsedPrecioSug) || (parsedPrecioSug !== null && parsedPrecioSug <= 0)) {
+      return res.status(400).json({ error: 'El precio sugerido ingresado no es válido.' });
+    }
+
     const result = await db.query(`
       UPDATE laptops
       SET marca = COALESCE($1, marca),
@@ -462,7 +552,7 @@ router.put('/:id', async (req, res) => {
     `, [
       marca, modelo, numero_serie, condicion,
       procesador, ram, almacenamiento, pantalla,
-      costo_adquisicion, gastos_adquisicion, precio_minimo, precio_sugerido,
+      parsedCostoAdq, parsedGastosAdq, parsedPrecioMin, parsedPrecioSug,
       estado, responsable_id ? parseInt(responsable_id, 10) : null, id
     ]);
 

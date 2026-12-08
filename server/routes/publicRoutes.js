@@ -79,18 +79,19 @@ router.get('/catalog', async (req, res) => {
         ) AS imagenes
       FROM laptops l
       LEFT JOIN LATERAL (
-        SELECT ROUND((l.precio_minimo + 50.00)::numeric, 2) AS precio_liquidacion
+        SELECT ROUND((l.costo_adquisicion + 50.00)::numeric, 2) AS precio_liquidacion
         FROM liquidacion_items li
         JOIN liquidaciones liq ON li.liquidacion_id = liq.id
         WHERE li.laptop_id = l.id
           AND li.activo = TRUE
           AND liq.estado = 'activa'
+          AND l.costo_adquisicion IS NOT NULL
           AND $1::date >= liq.fecha_inicio
           AND (
             liq.modalidad = 'hasta_vender'
             OR (liq.modalidad = 'por_fechas' AND liq.fecha_fin IS NOT NULL AND $1::date <= liq.fecha_fin)
           )
-          AND (l.precio_minimo + 50.00) < l.precio_sugerido
+          AND (l.costo_adquisicion + 50.00) < l.precio_sugerido
         ORDER BY liq.id DESC
         LIMIT 1
       ) active_liq ON TRUE
@@ -179,18 +180,19 @@ router.get('/catalog/:id', async (req, res) => {
         ) AS imagenes
       FROM laptops l
       LEFT JOIN LATERAL (
-        SELECT ROUND((l.precio_minimo + 50.00)::numeric, 2) AS precio_liquidacion
+        SELECT ROUND((l.costo_adquisicion + 50.00)::numeric, 2) AS precio_liquidacion
         FROM liquidacion_items li
         JOIN liquidaciones liq ON li.liquidacion_id = liq.id
         WHERE li.laptop_id = l.id
           AND li.activo = TRUE
           AND liq.estado = 'activa'
+          AND l.costo_adquisicion IS NOT NULL
           AND $2::date >= liq.fecha_inicio
           AND (
             liq.modalidad = 'hasta_vender'
             OR (liq.modalidad = 'por_fechas' AND liq.fecha_fin IS NOT NULL AND $2::date <= liq.fecha_fin)
           )
-          AND (l.precio_minimo + 50.00) < l.precio_sugerido
+          AND (l.costo_adquisicion + 50.00) < l.precio_sugerido
         ORDER BY liq.id DESC
         LIMIT 1
       ) active_liq ON TRUE
