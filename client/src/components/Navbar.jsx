@@ -1,5 +1,5 @@
 import React from 'react';
-import { Laptop, ShieldCheck, UserCheck, Calendar, Bell, Menu, LogOut, Lock, Unlock } from 'lucide-react';
+import { Laptop, ShieldCheck, UserCheck, Calendar, Bell, Menu, LogOut, Lock, Unlock, Presentation } from 'lucide-react';
 import { getMonthName, getLocalMonthString } from '../utils/formatters';
 
 export default function Navbar({ 
@@ -11,6 +11,7 @@ export default function Navbar({
   isCurrentPeriodClosed,
   onGoToActivePeriod,
   onToggleSidebar,
+  onOpenAdvisor,
   motivationAlert 
 }) {
   const isAdmin = currentUser?.rol === 'admin';
@@ -58,6 +59,17 @@ export default function Navbar({
 
         {/* Lado Derecho: Selector de Mes & Perfil Autenticado con Botón de Salir */}
         <div className="flex items-center space-x-2.5 sm:space-x-3">
+          {onOpenAdvisor && (
+            <button
+              type="button"
+              onClick={onOpenAdvisor}
+              className="hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold shadow-sm shadow-blue-500/20 transition-all"
+              title="Abrir ventana interactiva para asesorar y enseñar al cliente paso a paso"
+            >
+              <Presentation className="w-3.5 h-3.5" />
+              <span>Asesorar Cliente</span>
+            </button>
+          )}
           
           {/* Indicador de Estado del Periodo (Abierto / Prórroga / Sellado) */}
           <div className="hidden md:flex items-center space-x-2">

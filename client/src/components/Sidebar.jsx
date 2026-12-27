@@ -13,6 +13,8 @@ import {
   Sparkles,
   Globe,
   Tag,
+  Presentation,
+  Package,
   X,
   LogOut
 } from 'lucide-react';
@@ -43,6 +45,7 @@ export default function Sidebar({
     },
 
     // Operaciones
+    { id: 'asesor', label: 'Asesor Interactivo', icon: Presentation, highlight: true },
     { id: 'ventas', label: 'Registro de Ventas', icon: ShoppingCart },
     { id: 'catalogo', label: 'Catálogo de Laptops', icon: Laptop },
     { id: 'catalogo-publico', label: 'Catálogo Público', icon: Globe },
@@ -50,6 +53,7 @@ export default function Sidebar({
 
     // Administración y Rentabilidad (Solo Admin)
     ...(isAdmin ? [
+      { id: 'bloques', label: 'Bloques y Distribuidores', icon: Package },
       { id: 'liquidaciones', label: 'Liquidaciones', icon: Tag },
       { id: 'rentabilidad', label: 'Control de Rentabilidad', icon: TrendingUp },
       { id: 'comisiones', label: 'Reglas y Cierre Mensual', icon: Sliders },

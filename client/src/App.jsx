@@ -20,6 +20,8 @@ import { AuditView } from './views/AuditView';
 import PublicCatalogView from './views/PublicCatalogView';
 import PublicCatalogAdminView from './views/PublicCatalogAdminView';
 import LiquidationsView from './views/LiquidationsView';
+import SalesAdvisorView from './views/SalesAdvisorView';
+import BlocksView from './views/BlocksView';
 
 export function App() {
   // Token JWT y Usuario autenticado en sesión
@@ -477,6 +479,7 @@ export function App() {
         isCurrentPeriodClosed={isCurrentPeriodClosed}
         onGoToActivePeriod={() => setCurrentMonth(activeOpenPeriod)}
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
+        onOpenAdvisor={() => setActiveTab('asesor')}
         motivationAlert={vendorMetrics?.motivationAlert}
       />
 
@@ -546,6 +549,14 @@ export function App() {
               />
             )}
 
+            {/* 2.5. Asesor Interactivo de Ventas (Ventana Paso a Paso para Clientes) */}
+            {effectiveTab === 'asesor' && (
+              <SalesAdvisorView
+                laptops={laptops}
+                currentUser={currentUser}
+              />
+            )}
+
             {/* 3. Registro y Gestión de Ventas */}
             {(effectiveTab === 'ventas' || effectiveTab === 'sales') && (
               <SalesView
@@ -594,7 +605,14 @@ export function App() {
               />
             )}
 
-            {/* 5.5. Liquidaciones Manuales por Lote o Equipo (Propietario) */}
+            {/* 5.5. Bloques de Compra por Distribuidor (Solo Propietario/Admin) */}
+            {effectiveTab === 'bloques' && currentUser.rol === 'admin' && (
+              <BlocksView
+                onRefresh={refreshAllData}
+              />
+            )}
+
+            {/* 5.6. Liquidaciones Manuales por Lote o Equipo (Propietario) */}
             {effectiveTab === 'liquidaciones' && (
               <LiquidationsView
                 currentUser={currentUser}

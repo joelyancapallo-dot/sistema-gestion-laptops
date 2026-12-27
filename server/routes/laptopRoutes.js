@@ -167,10 +167,10 @@ router.get('/', async (req, res) => {
       active_liq.liquidacion_nombre
     `;
 
-    // Solo el administrador autenticado puede ver costos de adquisición y gastos
+    // Solo el administrador autenticado puede ver costos de adquisición, gastos y distribuidor/bloque
     const isAdmin = checkAdminRole(req);
     if (isAdmin) {
-      selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base`;
+      selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base, l.bloque_id, blk.codigo as bloque_codigo, blk.nombre as bloque_nombre, blk.distribuidor as bloque_distribuidor`;
     }
 
     const LiquidationService = require('../services/liquidationService');
@@ -183,6 +183,7 @@ router.get('/', async (req, res) => {
       FROM laptops l
       LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
       LEFT JOIN usuarios u_res ON l.reservado_por = u_res.id
+      ${isAdmin ? 'LEFT JOIN bloques_compra blk ON l.bloque_id = blk.id' : ''}
       LEFT JOIN LATERAL (
         SELECT 
           ROUND((l.costo_adquisicion + 50.00)::numeric, 2) AS precio_liquidacion,
@@ -270,13 +271,14 @@ router.get('/:id', async (req, res) => {
     `;
 
     if (isAdmin) {
-      selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base`;
+      selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base, l.bloque_id, blk.codigo as bloque_codigo, blk.nombre as bloque_nombre, blk.distribuidor as bloque_distribuidor`;
     }
 
     const result = await db.query(`
       SELECT ${selectFields}
       FROM laptops l
       LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
+      ${isAdmin ? 'LEFT JOIN bloques_compra blk ON l.bloque_id = blk.id' : ''}
       WHERE l.id = $1
       LIMIT 1;
     `, [id]);

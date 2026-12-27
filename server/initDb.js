@@ -278,6 +278,23 @@ async function initDb() {
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS resumen_json JSONB;
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS top_productos_json JSONB;
       ALTER TABLE periodos_cierre ADD COLUMN IF NOT EXISTS cerrado_por_nombre VARCHAR(120);
+
+      -- 11. Bloques de Compra por Distribuidor (lotes de envío de 5, 10 o más laptops)
+      CREATE TABLE IF NOT EXISTS bloques_compra (
+        id SERIAL PRIMARY KEY,
+        codigo VARCHAR(40) UNIQUE NOT NULL,
+        nombre VARCHAR(150) NOT NULL,
+        distribuidor VARCHAR(150) NOT NULL,
+        fecha_llegada DATE NOT NULL DEFAULT CURRENT_DATE,
+        notas TEXT,
+        creado_por INT REFERENCES usuarios(id),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      ALTER TABLE laptops ADD COLUMN IF NOT EXISTS bloque_id INT REFERENCES bloques_compra(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_laptops_bloque ON laptops(bloque_id);
+      CREATE INDEX IF NOT EXISTS idx_bloques_distribuidor ON bloques_compra(distribuidor);
     `);
 
     // Inicializar periodo_activo si no existe aún en sistema_config

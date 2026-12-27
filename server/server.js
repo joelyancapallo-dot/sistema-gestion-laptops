@@ -11,6 +11,8 @@ const commissionRoutes = require('./routes/commissionRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const liquidationRoutes = require('./routes/liquidationRoutes');
+const advisorRoutes = require('./routes/advisorRoutes');
+const blockRoutes = require('./routes/blockRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -56,6 +58,8 @@ app.use('/api/sales', salesRoutes);
 app.use('/api/commissions', commissionRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/liquidations', soloAdmin, liquidationRoutes);
+app.use('/api/blocks', soloAdmin, blockRoutes);
+app.use('/api/advisor', advisorRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {

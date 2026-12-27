@@ -688,8 +688,13 @@ export default function CatalogView({
 
                   {/* Modelo y Serie */}
                   <h3 className="font-extrabold text-slate-900 text-sm">{l.modelo}</h3>
-                  <div className="font-mono text-[11px] text-slate-400 mt-0.5">
-                    Serie: <span className="text-slate-600 font-medium">{l.numero_serie}</span>
+                  <div className="font-mono text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span>Serie: <span className="text-slate-600 font-medium">{l.numero_serie}</span></span>
+                    {isAdmin && l.bloque_distribuidor && (
+                      <span className="font-sans inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-bold">
+                        {l.bloque_codigo} · {l.bloque_distribuidor}
+                      </span>
+                    )}
                   </div>
 
                   {/* Badge de Responsabilidad Física / Custodia */}
