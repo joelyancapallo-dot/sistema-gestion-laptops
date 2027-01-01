@@ -139,6 +139,26 @@ export default function PublicCatalogView({ onGoToLogin }) {
     searchTerm || selectedMarca || selectedCondicion || selectedProcesador || sortBy !== 'precio_asc'
   );
 
+  const totalAvailableFiltered = useMemo(
+    () =>
+      filteredLaptops.reduce(
+        (acc, l) =>
+          acc +
+          (l.stock_disponible !== undefined
+            ? Number(l.stock_disponible)
+            : l.estado === 'disponible'
+              ? 1
+              : 0),
+        0
+      ),
+    [filteredLaptops]
+  );
+
+  const totalUnitsAll = useMemo(
+    () => laptops.reduce((acc, l) => acc + (Number(l.stock_total) || 1), 0),
+    [laptops]
+  );
+
   const handleResetFilters = () => {
     setSearchTerm('');
     setSelectedMarca('');
@@ -427,7 +447,12 @@ export default function PublicCatalogView({ onGoToLogin }) {
           {/* Resumen de resultados y reset */}
           <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
             <span className="font-medium">
-              Mostrando <strong className="text-slate-900">{filteredLaptops.length}</strong> de <strong className="text-slate-900">{laptops.length}</strong> laptops disponibles
+              Mostrando <strong className="text-slate-900">{filteredLaptops.length}</strong>{' '}
+              {filteredLaptops.length === 1 ? 'modelo' : 'modelos'}
+              {' '}
+              (<strong className="text-emerald-700">{totalAvailableFiltered}</strong>{' '}
+              {totalAvailableFiltered === 1 ? 'unidad disponible' : 'unidades disponibles'}
+              {totalUnitsAll > laptops.length ? ` · ${totalUnitsAll} en stock total` : ''})
             </span>
 
             {hasActiveFilters && (
@@ -492,6 +517,12 @@ export default function PublicCatalogView({ onGoToLogin }) {
               const coverImg = allImages.find(img => img.es_portada)?.url || allImages[0]?.url || laptop.foto_portada;
               const isDisponible = laptop.estado === 'disponible';
               const isReservada = laptop.estado === 'reservada';
+              const stockDisponible = laptop.stock_disponible !== undefined
+                ? Number(laptop.stock_disponible)
+                : (isDisponible ? 1 : 0);
+              const stockReservado = laptop.stock_reservado !== undefined
+                ? Number(laptop.stock_reservado)
+                : (isReservada ? 1 : 0);
 
               return (
                 <div 
@@ -562,12 +593,23 @@ export default function PublicCatalogView({ onGoToLogin }) {
                         }`}>
                           {laptop.condicion}
                         </span>
-                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          laptop.estado === 'disponible' ? 'bg-emerald-500 text-white' : 
-                          laptop.estado === 'reservada' ? 'bg-amber-500 text-white font-extrabold' : 
+                        <span className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                          stockDisponible > 0 ? 'bg-emerald-500 text-white' : 
+                          isReservada ? 'bg-amber-500 text-white font-extrabold' : 
                           'bg-slate-400 text-white'
                         }`}>
-                          {laptop.estado}
+                          {stockDisponible > 1 ? (
+                            <>
+                              <Layers className="w-3 h-3 shrink-0" />
+                              <span>Stock: {stockDisponible} disponibles</span>
+                            </>
+                          ) : stockDisponible === 1 ? (
+                            <span className="uppercase">Disponible</span>
+                          ) : (
+                            <span className="uppercase">
+                              {stockReservado > 1 ? `Reservadas (${stockReservado})` : 'Reservada'}
+                            </span>
+                          )}
                         </span>
                       </div>
                     </div>
@@ -669,6 +711,12 @@ export default function PublicCatalogView({ onGoToLogin }) {
                   {selectedLaptopForGallery.en_oferta && (
                     <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-rose-600 text-white tracking-wider">
                       OFERTA
+                    </span>
+                  )}
+                  {(selectedLaptopForGallery.stock_disponible ?? 0) > 1 && (
+                    <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      <Layers className="w-3 h-3" />
+                      <span>Stock: {selectedLaptopForGallery.stock_disponible} disponibles</span>
                     </span>
                   )}
                 </div>

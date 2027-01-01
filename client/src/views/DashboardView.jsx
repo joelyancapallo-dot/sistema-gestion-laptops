@@ -26,7 +26,7 @@ import {
 } from 'recharts';
 import { formatCurrency, formatPercent, getMonthName } from '../utils/formatters';
 
-export default function DashboardView({ metrics, onGoToTab }) {
+export default function DashboardView({ metrics, pendingSalesCount = 0, onGoToTab }) {
   if (!metrics) {
     return (
       <div className="flex items-center justify-center p-12 text-slate-400">
@@ -104,6 +104,32 @@ export default function DashboardView({ metrics, onGoToTab }) {
           </button>
         </div>
       </div>
+
+      {/* Alerta de Ventas Pendientes de Confirmación (Flujo 2 Pasos) */}
+      {pendingSalesCount > 0 && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-amber-50/90 to-orange-50/80 border border-amber-300 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start space-x-3">
+            <div className="p-2 rounded-xl bg-amber-500 text-white shadow-xs shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-amber-950">
+                {pendingSalesCount} {pendingSalesCount === 1 ? 'venta pendiente' : 'ventas pendientes'} de confirmación
+              </h3>
+              <p className="text-xs text-amber-900/90 mt-0.5">
+                Tus vendedores han registrado operaciones que esperan tu aprobación para descontar definitivamente el inventario y computar comisiones.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onGoToTab('ventas-pendientes')}
+            className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm transition-colors shrink-0 cursor-pointer"
+          >
+            Revisar y Confirmar ({pendingSalesCount})
+          </button>
+        </div>
+      )}
 
       {/* Grid Principal de Tarjetas de Indicadores (KPIs) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

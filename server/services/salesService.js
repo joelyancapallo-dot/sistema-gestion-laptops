@@ -82,11 +82,26 @@ class SalesService {
       // Bloqueo inmutable: impedir registrar ventas en periodos ya cerrados/sellados
       await PeriodService.assertPeriodOpen(monthYear, 'registrar nuevas ventas', client);
 
+      const isAdmin = currentUser && currentUser.rol === 'admin';
+      // Seguridad en flujo de 2 pasos:
+      // - Un vendedor solo puede registrar ventas a su propio nombre y SIEMPRE en estado 'pendiente'.
+      // - El administrador puede registrar en el estado elegido (por defecto 'pagada').
+      const finalVendedorId = isAdmin ? parseInt(vendedor_id, 10) : parseInt(currentUser.id, 10);
+      if (!finalVendedorId || isNaN(finalVendedorId)) {
+        throw new Error('Debes indicar un vendedor válido para la operación.');
+      }
+
+      const allowedStates = ['pendiente', 'pagada', 'entregada'];
+      const finalEstado = isAdmin
+        ? (allowedStates.includes(estado) ? estado : 'pagada')
+        : 'pendiente';
+
       // 1. Obtener y validar el equipo
       const laptopRes = await client.query(`
-        SELECT l.*, u_resp.nombre as responsable_nombre 
+        SELECT l.*, u_resp.nombre as responsable_nombre, u_res.nombre as reservado_por_nombre
         FROM laptops l 
         LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
+        LEFT JOIN usuarios u_res ON l.reservado_por = u_res.id
         WHERE l.id = $1 FOR UPDATE OF l;
       `, [laptop_id]);
 
@@ -95,6 +110,9 @@ class SalesService {
       }
 
       const laptop = laptopRes.rows[0];
+      if (!isAdmin && laptop.visible_vendedores === false) {
+        throw new Error('La laptop seleccionada no está disponible para vendedores.');
+      }
       if (laptop.estado === 'vendida') {
         throw new Error(`La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) ya fue vendida.`);
       }
@@ -102,12 +120,38 @@ class SalesService {
         throw new Error(`La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) no está disponible para venta (Estado: ${laptop.estado}).`);
       }
 
+      // Evitar doble venta sobre una laptop que ya tiene una venta pendiente de validación
+      const pendingSaleCheck = await client.query(`
+        SELECT id, codigo_venta
+        FROM ventas
+        WHERE laptop_id = $1 AND estado = 'pendiente'
+        LIMIT 1;
+      `, [laptop_id]);
+
+      if (pendingSaleCheck.rows.length > 0) {
+        throw new Error(
+          `La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) ya tiene una venta pendiente de confirmación (${pendingSaleCheck.rows[0].codigo_venta}). Debe ser confirmada o rechazada por el administrador antes de registrar otra operación.`
+        );
+      }
+
+      // Si la laptop tiene una reserva activa de otro vendedor, impedir que otro vendedor la tome
+      if (
+        laptop.estado === 'reservada' &&
+        laptop.reservado_por &&
+        !isAdmin &&
+        String(laptop.reservado_por) !== String(finalVendedorId)
+      ) {
+        throw new Error(
+          `La laptop ${laptop.marca} ${laptop.modelo} (${laptop.numero_serie}) se encuentra reservada por ${laptop.reservado_por_nombre || 'otro vendedor'}.`
+        );
+      }
+
       // Regla de custodia física:
       // "La responsabilidad física de cada laptop pertenece al vendedor que la recibe y la registra a su cargo,
       // independientemente de quién concrete la venta."
       const responsableLaptopId = data.responsable_laptop_id 
         ? parseInt(data.responsable_laptop_id, 10) 
-        : (laptop.responsable_id || parseInt(vendedor_id, 10));
+        : (laptop.responsable_id || finalVendedorId);
 
       const costoAdq = parseFloat(laptop.costo_adquisicion);
       const gastosAdq = parseFloat(laptop.gastos_adquisicion || 0);
@@ -129,15 +173,8 @@ class SalesService {
 
       if (esVentaBajoAutorizado) {
         // Bloqueo: menor al precio autorizado (mínimo normal o precio publicado de oferta vigente)
-        const isAdmin = currentUser && currentUser.rol === 'admin';
-        if (!isAdmin && !es_excepcion_precio) {
-          throw new Error(
-            activeOffer
-              ? `No se permite registrar ventas por debajo del precio publicado en la liquidación vigente (Oferta autorizada: S/ ${precioAutorizado.toFixed(2)}, Ingresado: S/ ${precioFinal.toFixed(2)}) sin autorización explícita del administrador.`
-              : `No se permite registrar ventas por debajo del precio mínimo autorizado (Mínimo: S/ ${precioMin.toFixed(2)}, Ingresado: S/ ${precioFinal.toFixed(2)}) sin autorización explícita del administrador.`
-          );
-        }
-
+        // En flujo de 2 pasos, el vendedor puede enviar la solicitud como 'pendiente' indicando el motivo obligatorio,
+        // pero queda sin autorización (autorizado_por = NULL) hasta que el Administrador la confirme explícitamente.
         if (!motivo_excepcion || motivo_excepcion.trim().length === 0) {
           throw new Error(
             activeOffer
@@ -146,7 +183,7 @@ class SalesService {
           );
         }
 
-        autorizadoPor = isAdmin ? currentUser.id : data.autorizado_por;
+        autorizadoPor = isAdmin ? currentUser.id : null;
         diferenciaVendedor = 0.00; // No genera diferencia positiva
       } else {
         // 100% de la diferencia sobre el precio mínimo habitual va para el vendedor que concreta la venta
@@ -163,6 +200,7 @@ class SalesService {
 
       // 5. Generar código de venta
       const codigoVenta = await this.generateSaleCode(client, finalFechaVenta);
+      const isImmediatelyConfirmed = isAdmin && ['pagada', 'entregada'].includes(finalEstado);
 
       // 6. Insertar la venta
       const insertRes = await client.query(`
@@ -172,15 +210,17 @@ class SalesService {
           costo_adquisicion_hist, gastos_adquisicion_hist, precio_minimo_hist,
           precio_venta_final, diferencia_vendedor, comision_volumen,
           ganancia_base_negocio, ganancia_neta_negocio, metodo_pago,
-          estado, es_excepcion_precio, motivo_excepcion, autorizado_por, notas
+          estado, es_excepcion_precio, motivo_excepcion, autorizado_por, notas,
+          confirmado_por, fecha_confirmacion
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.00, $12, $12, $13, $14, $15, $16, $17, $18
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0.00, $12, $12, $13, $14, $15, $16, $17, $18,
+          $19, CASE WHEN $19::int IS NOT NULL THEN CURRENT_TIMESTAMP ELSE NULL END
         ) RETURNING *;
       `, [
         codigoVenta,
         finalFechaVenta,
         monthYear,
-        vendedor_id,          // Vendedor que concreta la venta (recibe comisión y diferencia)
+        finalVendedorId,      // Vendedor que concreta la venta (recibe comisión y diferencia)
         laptop_id,
         responsableLaptopId,  // Vendedor que tenía la custodia física del equipo
         costoAdq,
@@ -190,56 +230,80 @@ class SalesService {
         diferenciaVendedor,
         gananciaBaseNegocio,
         metodo_pago,
-        estado,
+        finalEstado,
         esVentaBajoAutorizado,
-        esVentaBajoAutorizado ? motivo_excepcion : null,
+        esVentaBajoAutorizado ? motivo_excepcion.trim() : null,
         autorizadoPor,
-        notas
+        notas,
+        isImmediatelyConfirmed ? currentUser.id : null
       ]);
 
       const nuevaVenta = insertRes.rows[0];
 
-      // 6. Actualizar estado de la laptop en catálogo (liberar datos de reserva si se vende)
-      const nuevoEstadoLaptop = (estado === 'pendiente') ? 'reservada' : (['pagada', 'entregada'].includes(estado) ? 'vendida' : 'disponible');
-      await client.query(`
-        UPDATE laptops 
-        SET estado = $1,
-            reservado_por = NULL,
-            fecha_reserva = NULL,
-            reserva_expira_at = NULL,
-            cliente_reserva = NULL,
-            updated_at = CURRENT_TIMESTAMP 
-        WHERE id = $2;
-      `, [nuevoEstadoLaptop, laptop_id]);
+      // 7. Actualizar estado de la laptop en inventario
+      // - Si la venta queda 'pendiente', se reserva temporalmente sin fecha de expiración automática (reserva_expira_at = NULL)
+      //   para evitar que otro vendedor la venda mientras espera confirmación del administrador.
+      // - Si la venta es 'pagada' o 'entregada' (registrada directamente por Admin), se descuenta definitivamente ('vendida').
+      if (finalEstado === 'pendiente') {
+        await client.query(`
+          UPDATE laptops
+          SET estado = 'reservada',
+              reservado_por = $1,
+              fecha_reserva = CURRENT_TIMESTAMP,
+              reserva_expira_at = NULL,
+              cliente_reserva = $2,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = $3;
+        `, [finalVendedorId, `Venta pendiente ${codigoVenta}`, laptop_id]);
+      } else {
+        const nuevoEstadoLaptop = ['pagada', 'entregada'].includes(finalEstado) ? 'vendida' : 'disponible';
+        await client.query(`
+          UPDATE laptops 
+          SET estado = $1,
+              reservado_por = NULL,
+              fecha_reserva = NULL,
+              reserva_expira_at = NULL,
+              cliente_reserva = NULL,
+              updated_at = CURRENT_TIMESTAMP 
+          WHERE id = $2;
+        `, [nuevoEstadoLaptop, laptop_id]);
+      }
 
-      // 7. Sincronizar comisiones retroactivas del vendedor que concretó la venta para todo el mes
-      if (['pagada', 'entregada'].includes(estado)) {
-        await CommissionService.syncMonthlyVendorCommissions(vendedor_id, monthYear, client);
+      // 8. Sincronizar comisiones retroactivas y liquidaciones SOLO si la venta está confirmada
+      if (['pagada', 'entregada'].includes(finalEstado)) {
+        await CommissionService.syncMonthlyVendorCommissions(finalVendedorId, monthYear, client);
         await LiquidationService.markLaptopSoldInLiquidations(laptop_id, client);
       }
 
-      // 8. Registro de auditoría
+      // 9. Registro de auditoría
+      const auditAction = (finalEstado === 'pendiente' && !isAdmin)
+        ? 'SOLICITAR_VENTA_PENDIENTE'
+        : 'CREAR_VENTA';
+
       await client.query(`
         INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalles_json)
-        VALUES ($1, 'CREAR_VENTA', 'ventas', $2, $3);
+        VALUES ($1, $2, 'ventas', $3, $4);
       `, [
         currentUser ? currentUser.id : null,
+        auditAction,
         nuevaVenta.id,
         JSON.stringify({
           codigo: codigoVenta,
+          estado: finalEstado,
           fecha_venta: finalFechaVenta,
           periodo_contable: monthYear,
           laptop: `${laptop.marca} ${laptop.modelo} (${laptop.numero_serie})`,
-          vendedor_concreta_venta_id: vendedor_id,
+          vendedor_concreta_venta_id: finalVendedorId,
           responsable_custodia_laptop_id: responsableLaptopId,
-          es_venta_cruzada: parseInt(vendedor_id, 10) !== parseInt(responsableLaptopId, 10),
+          es_venta_cruzada: parseInt(finalVendedorId, 10) !== parseInt(responsableLaptopId, 10),
           precioMin,
           precioAutorizado,
           enLiquidacion: Boolean(activeOffer),
           liquidacionId: activeOffer ? activeOffer.liquidacion_id : null,
           precioFinal,
           diferenciaVendedor,
-          esExcepcion: esVentaBajoAutorizado
+          esExcepcion: esVentaBajoAutorizado,
+          pendienteConfirmacionAdmin: finalEstado === 'pendiente'
         })
       ]);
 
@@ -262,10 +326,10 @@ class SalesService {
       await client.query('BEGIN');
 
       const saleRes = await client.query(`
-        SELECT v.*, l.id as laptop_id, l.marca, l.modelo 
+        SELECT v.*, l.id as laptop_id, l.marca, l.modelo, l.numero_serie, l.estado as laptop_estado
         FROM ventas v
         JOIN laptops l ON v.laptop_id = l.id
-        WHERE v.id = $1 FOR UPDATE OF v;
+        WHERE v.id = $1 FOR UPDATE OF v, l;
       `, [saleId]);
 
       if (saleRes.rows.length === 0) {
@@ -286,14 +350,41 @@ class SalesService {
         return sale;
       }
 
-      // Actualizar venta
+      const isConfirmingPending = oldStatus === 'pendiente' && ['pagada', 'entregada'].includes(newStatus);
+      const isRejectingPending = oldStatus === 'pendiente' && newStatus === 'anulada';
+
+      // Evitar confirmar una venta si la laptop ya fue vendida en otra operación activa
+      if (['pagada', 'entregada'].includes(newStatus) && !['pagada', 'entregada'].includes(oldStatus)) {
+        if (sale.laptop_estado === 'vendida') {
+          throw new Error(`La laptop ${sale.marca} ${sale.modelo} (${sale.numero_serie}) ya figura como vendida en el inventario.`);
+        }
+        const otherConfirmed = await client.query(`
+          SELECT codigo_venta FROM ventas
+          WHERE laptop_id = $1 AND id <> $2 AND estado IN ('pagada', 'entregada')
+          LIMIT 1;
+        `, [sale.laptop_id, saleId]);
+        if (otherConfirmed.rows.length > 0) {
+          throw new Error(`Esta laptop ya tiene otra venta confirmada (${otherConfirmed.rows[0].codigo_venta}).`);
+        }
+      }
+
+      // Actualizar venta (registrar quién confirmó y autorizar excepción si corresponde)
+      const noteText = reason
+        ? `[${new Date().toLocaleDateString('es-PE')}] ${
+            isConfirmingPending ? 'Confirmada por Admin' : isRejectingPending ? 'Rechazada por Admin' : `Cambio a ${newStatus}`
+          }: ${reason}`
+        : null;
+
       await client.query(`
         UPDATE ventas 
         SET estado = $1, 
             notas = CASE WHEN $2::text IS NOT NULL THEN COALESCE(notas || E'\\n', '') || $2::text ELSE notas END,
+            confirmado_por = CASE WHEN $3::boolean THEN $4::int ELSE confirmado_por END,
+            fecha_confirmacion = CASE WHEN $3::boolean THEN CURRENT_TIMESTAMP ELSE fecha_confirmacion END,
+            autorizado_por = CASE WHEN $3::boolean AND es_excepcion_precio = TRUE AND autorizado_por IS NULL THEN $4::int ELSE autorizado_por END,
             updated_at = CURRENT_TIMESTAMP
-        WHERE id = $3;
-      `, [newStatus, reason ? `[${new Date().toLocaleDateString()}] Cambio a ${newStatus}: ${reason}` : null, saleId]);
+        WHERE id = $5;
+      `, [newStatus, noteText, isConfirmingPending, currentUser?.id || null, saleId]);
 
       // Actualizar inventario según nuevo estado
       let nuevoEstadoLaptop = 'disponible';
@@ -302,13 +393,33 @@ class SalesService {
       } else if (newStatus === 'pendiente') {
         nuevoEstadoLaptop = 'reservada';
       } else if (['anulada', 'devuelta'].includes(newStatus)) {
-        // Al anular o devolver, la laptop VUELVE A ESTAR DISPONIBLE para venderse
+        // Al rechazar, anular o devolver, la laptop VUELVE A ESTAR DISPONIBLE para venderse
         nuevoEstadoLaptop = 'disponible';
       }
 
-      await client.query(`
-        UPDATE laptops SET estado = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2;
-      `, [nuevoEstadoLaptop, sale.laptop_id]);
+      if (nuevoEstadoLaptop === 'reservada') {
+        await client.query(`
+          UPDATE laptops
+          SET estado = 'reservada',
+              reservado_por = $1,
+              fecha_reserva = CURRENT_TIMESTAMP,
+              reserva_expira_at = NULL,
+              cliente_reserva = $2,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = $3;
+        `, [sale.vendedor_id, `Venta pendiente ${sale.codigo_venta}`, sale.laptop_id]);
+      } else {
+        await client.query(`
+          UPDATE laptops
+          SET estado = $1,
+              reservado_por = NULL,
+              fecha_reserva = NULL,
+              reserva_expira_at = NULL,
+              cliente_reserva = NULL,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = $2;
+        `, [nuevoEstadoLaptop, sale.laptop_id]);
+      }
 
       // Sincronizar comisiones retroactivas del vendedor
       await CommissionService.syncMonthlyVendorCommissions(sale.vendedor_id, monthYear, client);
@@ -317,15 +428,23 @@ class SalesService {
         await LiquidationService.markLaptopSoldInLiquidations(sale.laptop_id, client);
       }
 
-      // Registrar auditoría
+      // Registrar auditoría con acción específica para confirmación/rechazo
+      const auditAction = isConfirmingPending
+        ? 'CONFIRMAR_VENTA'
+        : isRejectingPending
+          ? 'RECHAZAR_VENTA_PENDIENTE'
+          : 'CAMBIO_ESTADO_VENTA';
+
       await client.query(`
         INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalles_json)
-        VALUES ($1, 'CAMBIO_ESTADO_VENTA', 'ventas', $2, $3);
+        VALUES ($1, $2, 'ventas', $3, $4);
       `, [
         currentUser ? currentUser.id : null,
+        auditAction,
         saleId,
         JSON.stringify({
           codigo: sale.codigo_venta,
+          laptop: `${sale.marca} ${sale.modelo} (${sale.numero_serie})`,
           estadoAnterior: oldStatus,
           estadoNuevo: newStatus,
           motivo: reason
@@ -377,10 +496,15 @@ class SalesService {
       // 1. Eliminar registro de venta
       await client.query('DELETE FROM ventas WHERE id = $1;', [saleId]);
 
-      // 2. Regresar laptop a estado disponible en el catálogo
+      // 2. Regresar laptop a estado disponible en el catálogo y limpiar metadatos de reserva
       await client.query(`
         UPDATE laptops 
-        SET estado = 'disponible', updated_at = CURRENT_TIMESTAMP 
+        SET estado = 'disponible',
+            reservado_por = NULL,
+            fecha_reserva = NULL,
+            reserva_expira_at = NULL,
+            cliente_reserva = NULL,
+            updated_at = CURRENT_TIMESTAMP 
         WHERE id = $1;
       `, [sale.laptop_id]);
 
@@ -487,14 +611,16 @@ class SalesService {
         COALESCE(v.responsable_laptop_id, l.responsable_id) as responsable_laptop_id,
         u_resp.nombre as responsable_nombre,
         u_resp.email as responsable_email,
-        admin_u.nombre as autorizado_por_nombre
+        admin_u.nombre as autorizado_por_nombre,
+        conf_u.nombre as confirmado_por_nombre
       FROM ventas v
       JOIN laptops l ON v.laptop_id = l.id
       JOIN usuarios u ON v.vendedor_id = u.id
       LEFT JOIN usuarios u_resp ON COALESCE(v.responsable_laptop_id, l.responsable_id) = u_resp.id
       LEFT JOIN usuarios admin_u ON v.autorizado_por = admin_u.id
+      LEFT JOIN usuarios conf_u ON v.confirmado_por = conf_u.id
       ${whereClause}
-      ORDER BY v.fecha_venta DESC, v.id DESC
+      ORDER BY CASE WHEN v.estado = 'pendiente' THEN 0 ELSE 1 END, v.fecha_venta DESC, v.id DESC
       LIMIT $${paramIndex++} OFFSET $${paramIndex};
     `;
 

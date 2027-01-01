@@ -38,6 +38,41 @@ export function AuditView({ currentUser }) {
             Excepción de Precio
           </span>
         );
+      case 'SOLICITAR_VENTA_PENDIENTE':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+            <Clock className="w-3 h-3 text-amber-600" />
+            Venta Enviada a Validación
+          </span>
+        );
+      case 'CONFIRMAR_VENTA':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+            <CheckCircle className="w-3 h-3 text-emerald-600" />
+            Venta Confirmada
+          </span>
+        );
+      case 'RECHAZAR_VENTA_PENDIENTE':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">
+            <AlertTriangle className="w-3 h-3 text-rose-600" />
+            Venta Pendiente Rechazada
+          </span>
+        );
+      case 'CAMBIAR_VISIBILIDAD_VENDEDORES':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-violet-100 text-violet-800 border border-violet-200">
+            <Eye className="w-3 h-3 text-violet-600" />
+            Visibilidad Inventario
+          </span>
+        );
+      case 'REGISTRAR_LOTE_LAPTOPS':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
+            <FileText className="w-3 h-3 text-blue-600" />
+            Lote de Laptops Registrado
+          </span>
+        );
       case 'VENTA_CREADA':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">

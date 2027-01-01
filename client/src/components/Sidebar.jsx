@@ -26,6 +26,7 @@ export default function Sidebar({
   isOpen, 
   onClose,
   vendorMetrics,
+  pendingSalesCount = 0,
   onLogout 
 }) {
   const isAdmin = currentUser?.rol === 'admin';
@@ -46,7 +47,7 @@ export default function Sidebar({
 
     // Operaciones
     { id: 'asesor', label: 'Asesor Interactivo', icon: Presentation, highlight: true },
-    { id: 'ventas', label: 'Registro de Ventas', icon: ShoppingCart },
+    { id: 'ventas', label: 'Registro de Ventas', icon: ShoppingCart, badge: pendingSalesCount > 0 ? pendingSalesCount : null },
     { id: 'catalogo', label: 'Catálogo de Laptops', icon: Laptop },
     { id: 'catalogo-publico', label: 'Catálogo Público', icon: Globe },
     { id: 'ranking', label: 'Ranking Comercial', icon: Trophy },
@@ -153,9 +154,18 @@ export default function Sidebar({
                     <Icon className={`w-4 h-4 ${isActive ? 'text-white' : item.highlight ? 'text-emerald-600' : 'text-slate-500'}`} />
                     <span>{item.label}</span>
                   </div>
-                  {item.highlight && !isActive && (
+                  {item.badge ? (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                        isActive ? 'bg-white text-blue-700' : 'bg-amber-500 text-white shadow-xs'
+                      }`}
+                      title={`${item.badge} venta(s) pendiente(s) de confirmación`}
+                    >
+                      {item.badge}
+                    </span>
+                  ) : item.highlight && !isActive ? (
                     <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                  )}
+                  ) : null}
                 </button>
               );
             })}

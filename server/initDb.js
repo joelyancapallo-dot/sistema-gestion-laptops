@@ -295,6 +295,14 @@ async function initDb() {
       ALTER TABLE laptops ADD COLUMN IF NOT EXISTS bloque_id INT REFERENCES bloques_compra(id) ON DELETE SET NULL;
       CREATE INDEX IF NOT EXISTS idx_laptops_bloque ON laptops(bloque_id);
       CREATE INDEX IF NOT EXISTS idx_bloques_distribuidor ON bloques_compra(distribuidor);
+
+      -- 12. Validación de ventas en dos pasos (Vendedor solicita -> Administrador confirma)
+      ALTER TABLE ventas ADD COLUMN IF NOT EXISTS confirmado_por INT REFERENCES usuarios(id);
+      ALTER TABLE ventas ADD COLUMN IF NOT EXISTS fecha_confirmacion TIMESTAMP WITH TIME ZONE;
+
+      -- 13. Control de visibilidad de inventario (Solo Administrador vs Visible para Vendedores)
+      ALTER TABLE laptops ADD COLUMN IF NOT EXISTS visible_vendedores BOOLEAN DEFAULT TRUE;
+      CREATE INDEX IF NOT EXISTS idx_laptops_visible_vendedores ON laptops(visible_vendedores);
     `);
 
     // Inicializar periodo_activo si no existe aún en sistema_config

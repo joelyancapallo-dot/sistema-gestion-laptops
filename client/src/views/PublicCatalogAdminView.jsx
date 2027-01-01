@@ -124,7 +124,9 @@ export default function PublicCatalogAdminView({
   });
 
   const totalInStock = laptops.filter(l => l.estado === 'disponible' || l.estado === 'reservada').length;
-  const totalPublished = laptops.filter(l => (l.estado === 'disponible' || l.estado === 'reservada') && l.publicado !== false).length;
+  const totalPublished = laptops.filter(
+    l => (l.estado === 'disponible' || l.estado === 'reservada') && l.publicado !== false && l.visible_vendedores !== false
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -340,8 +342,8 @@ export default function PublicCatalogAdminView({
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isAdmin 
-                  ? 'Activa o desactiva qué laptops están visibles para los clientes en el catálogo web público.' 
-                  : 'Listado de equipos visibles actualmente en el catálogo público.'}
+                  ? 'Activa o desactiva qué unidades están visibles para los clientes. Las unidades idénticas publicadas se agrupan automáticamente en 1 sola tarjeta con contador de stock en el catálogo web.' 
+                  : 'Listado de equipos visibles actualmente en el catálogo público (las unidades idénticas se muestran agrupadas por modelo con su stock disponible).'}
               </p>
             </div>
 
@@ -432,7 +434,15 @@ export default function PublicCatalogAdminView({
                         </td>
 
                         <td className="py-3 px-4 text-center">
-                          {isAdmin ? (
+                          {laptop.visible_vendedores === false ? (
+                            <span
+                              className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl font-bold text-xs bg-violet-100 text-violet-800 border border-violet-300"
+                              title="Esta laptop está marcada como Solo Administrador en Inventario, por lo que también permanece oculta en el catálogo público."
+                            >
+                              <EyeOff className="w-3.5 h-3.5 text-violet-700" />
+                              <span>Solo Admin</span>
+                            </span>
+                          ) : isAdmin ? (
                             <button
                               onClick={() => handleTogglePublic(laptop)}
                               disabled={isUpdating}

@@ -87,7 +87,8 @@ router.post('/upload', (req, res) => {
 // Listar laptops con filtros y control de privacidad (vendedor vs admin)
 router.get('/', async (req, res) => {
   try {
-    const { estado, condicion, search, rol, responsable_id } = req.query;
+    const { estado, condicion, search, rol, responsable_id, visible_vendedores } = req.query;
+    const isAdmin = checkAdminRole(req);
 
     // Liberar automáticamente reservas que hayan superado las 24 horas
     await db.query(`
@@ -104,6 +105,14 @@ router.get('/', async (req, res) => {
     const conditions = [];
     const params = [];
     let paramIndex = 1;
+
+    // Seguridad de visibilidad: los vendedores NUNCA reciben equipos ocultos (Solo Administrador)
+    if (!isAdmin) {
+      conditions.push(`COALESCE(l.visible_vendedores, TRUE) = TRUE`);
+    } else if (visible_vendedores === 'true' || visible_vendedores === 'false') {
+      conditions.push(`COALESCE(l.visible_vendedores, TRUE) = $${paramIndex++}`);
+      params.push(visible_vendedores === 'true');
+    }
 
     if (estado) {
       conditions.push(`l.estado = $${paramIndex++}`);
@@ -141,6 +150,7 @@ router.get('/', async (req, res) => {
       l.precio_minimo, l.precio_sugerido, l.estado, l.created_at,
       l.responsable_id, l.fecha_asignacion_responsable,
       l.foto_portada, COALESCE(l.publicado, TRUE) as publicado,
+      COALESCE(l.visible_vendedores, TRUE) as visible_vendedores,
       COALESCE(
         (
           SELECT json_agg(
@@ -168,7 +178,6 @@ router.get('/', async (req, res) => {
     `;
 
     // Solo el administrador autenticado puede ver costos de adquisición, gastos y distribuidor/bloque
-    const isAdmin = checkAdminRole(req);
     if (isAdmin) {
       selectFields += `, l.costo_adquisicion, l.gastos_adquisicion, (l.precio_minimo - (l.costo_adquisicion + l.gastos_adquisicion)) as ganancia_base, l.bloque_id, blk.codigo as bloque_codigo, blk.nombre as bloque_nombre, blk.distribuidor as bloque_distribuidor`;
     }
@@ -250,6 +259,7 @@ router.get('/:id', async (req, res) => {
       l.precio_minimo, l.precio_sugerido, l.estado, l.created_at, l.updated_at,
       l.responsable_id, l.fecha_asignacion_responsable,
       l.foto_portada, COALESCE(l.publicado, TRUE) as publicado,
+      COALESCE(l.visible_vendedores, TRUE) as visible_vendedores,
       COALESCE(
         (
           SELECT json_agg(
@@ -280,6 +290,7 @@ router.get('/:id', async (req, res) => {
       LEFT JOIN usuarios u_resp ON l.responsable_id = u_resp.id
       ${isAdmin ? 'LEFT JOIN bloques_compra blk ON l.bloque_id = blk.id' : ''}
       WHERE l.id = $1
+      ${isAdmin ? '' : 'AND COALESCE(l.visible_vendedores, TRUE) = TRUE'}
       LIMIT 1;
     `, [id]);
 
@@ -312,8 +323,22 @@ router.post('/', async (req, res) => {
       precio_sugerido,
       estado = 'disponible',
       responsable_id,
-      usuario_id
+      usuario_id,
+      visible_vendedores,
+      cantidad: rawCantidad
     } = req.body;
+
+    const finalVisibleVendedores = typeof visible_vendedores === 'boolean' ? visible_vendedores : true;
+
+    const cantidad = (rawCantidad === undefined || rawCantidad === null || String(rawCantidad).trim() === '')
+      ? 1
+      : parseInt(rawCantidad, 10);
+
+    if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 100) {
+      return res.status(400).json({
+        error: 'La cantidad de unidades del lote debe ser un número entero entre 1 y 100.'
+      });
+    }
 
     const hasCostoAdq = costo_adquisicion !== undefined && costo_adquisicion !== null && String(costo_adquisicion).trim() !== '';
     const hasPrecioMin = precio_minimo !== undefined && precio_minimo !== null && String(precio_minimo).trim() !== '';
@@ -374,75 +399,100 @@ router.post('/', async (req, res) => {
       END $$;
     `);
 
-    // Generar atómicamente el número de serie único y correlativo
-    const seqResult = await client.query("SELECT nextval('laptops_sn_seq') as next_val;");
-    const nextVal = parseInt(seqResult.rows[0].next_val, 10);
-    const finalNumeroSerie = `SN-${String(nextVal).padStart(5, '0')}`;
-
-    const insertRes = await client.query(`
-      INSERT INTO laptops (
-        marca, modelo, numero_serie, condicion,
-        procesador, ram, almacenamiento, pantalla,
-        costo_adquisicion, gastos_adquisicion, precio_minimo, precio_sugerido, estado,
-        responsable_id, fecha_asignacion_responsable
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP)
-      RETURNING *;
-    `, [
-      marca.trim(),
-      modelo.trim(),
-      finalNumeroSerie,
-      condicion,
-      procesador || null,
-      ram || null,
-      almacenamiento || null,
-      pantalla || null,
-      parseFloat(costo_adquisicion),
-      finalGastos,
-      minPrice,
-      parseFloat(precio_sugerido),
-      estado,
-      finalResponsableId
-    ]);
-
-    const newLaptop = insertRes.rows[0];
-
-    // Guardar fotografías si fueron proporcionadas (Solo Administrador)
+    // Preparar fotografías si fueron proporcionadas (Solo Administrador)
     const fotos = Array.isArray(req.body.fotos) ? req.body.fotos : (Array.isArray(req.body.imagenes) ? req.body.imagenes : []);
-    let portadaUrl = null;
+    const createdLaptops = [];
 
-    if (fotos.length > 0) {
-      for (let i = 0; i < fotos.length; i++) {
-        const f = fotos[i];
-        const isCover = f.es_portada === true || (i === 0 && !fotos.some(item => item.es_portada));
-        if (isCover && !portadaUrl) {
-          portadaUrl = f.url;
+    for (let u = 0; u < cantidad; u++) {
+      // Generar atómicamente el número de serie único y correlativo para cada unidad del lote
+      const seqResult = await client.query("SELECT nextval('laptops_sn_seq') as next_val;");
+      const nextVal = parseInt(seqResult.rows[0].next_val, 10);
+      const finalNumeroSerie = `SN-${String(nextVal).padStart(5, '0')}`;
+
+      const insertRes = await client.query(`
+        INSERT INTO laptops (
+          marca, modelo, numero_serie, condicion,
+          procesador, ram, almacenamiento, pantalla,
+          costo_adquisicion, gastos_adquisicion, precio_minimo, precio_sugerido, estado,
+          responsable_id, fecha_asignacion_responsable, visible_vendedores
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP, $15)
+        RETURNING *;
+      `, [
+        marca.trim(),
+        modelo.trim(),
+        finalNumeroSerie,
+        condicion,
+        procesador || null,
+        ram || null,
+        almacenamiento || null,
+        pantalla || null,
+        costoAdqNum,
+        finalGastos,
+        minPrice,
+        parseFloat(precio_sugerido),
+        estado,
+        finalResponsableId,
+        finalVisibleVendedores
+      ]);
+
+      const newLaptop = insertRes.rows[0];
+      let portadaUrl = null;
+
+      if (fotos.length > 0) {
+        for (let i = 0; i < fotos.length; i++) {
+          const f = fotos[i];
+          const isCover = f.es_portada === true || (i === 0 && !fotos.some(item => item.es_portada));
+          if (isCover && !portadaUrl) {
+            portadaUrl = f.url;
+          }
+          await client.query(`
+            INSERT INTO laptop_imagenes (laptop_id, url, nombre_archivo, es_portada, orden)
+            VALUES ($1, $2, $3, $4, $5);
+          `, [newLaptop.id, f.url, f.nombre_archivo || 'fotografia.jpg', isCover, i]);
         }
-        await client.query(`
-          INSERT INTO laptop_imagenes (laptop_id, url, nombre_archivo, es_portada, orden)
-          VALUES ($1, $2, $3, $4, $5);
-        `, [newLaptop.id, f.url, f.nombre_archivo || 'fotografia.jpg', isCover, i]);
+
+        if (portadaUrl) {
+          await client.query(`UPDATE laptops SET foto_portada = $1 WHERE id = $2;`, [portadaUrl, newLaptop.id]);
+        }
       }
 
-      if (portadaUrl) {
-        await client.query(`UPDATE laptops SET foto_portada = $1 WHERE id = $2;`, [portadaUrl, newLaptop.id]);
-      }
+      createdLaptops.push(newLaptop);
     }
+
+    const firstLaptop = createdLaptops[0];
+    const createdIds = createdLaptops.map(item => item.id);
+    const createdSeries = createdLaptops.map(item => item.numero_serie);
 
     // Registrar en auditoría
     await client.query(`
       INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalles_json)
-      VALUES ($1, 'REGISTRAR_LAPTOP', 'laptops', $2, $3);
+      VALUES ($1, $2, 'laptops', $3, $4);
     `, [
       req.user.id,
-      newLaptop.id,
-      JSON.stringify({
-        laptop: `${newLaptop.marca} ${newLaptop.modelo} (${newLaptop.numero_serie})`,
-        responsable_id: finalResponsableId,
-        costoTotal,
-        precioMinimo: minPrice,
-        precioSugerido: parseFloat(precio_sugerido),
-        totalFotos: fotos.length
-      })
+      cantidad > 1 ? 'REGISTRAR_LOTE_LAPTOPS' : 'REGISTRAR_LAPTOP',
+      firstLaptop.id,
+      JSON.stringify(
+        cantidad > 1
+          ? {
+              laptop: `${firstLaptop.marca} ${firstLaptop.modelo}`,
+              cantidad,
+              rango_series: `${createdSeries[0]} - ${createdSeries[createdSeries.length - 1]}`,
+              series: createdSeries,
+              responsable_id: finalResponsableId,
+              costoTotal,
+              precioMinimo: minPrice,
+              precioSugerido: parseFloat(precio_sugerido),
+              totalFotos: fotos.length
+            }
+          : {
+              laptop: `${firstLaptop.marca} ${firstLaptop.modelo} (${firstLaptop.numero_serie})`,
+              responsable_id: finalResponsableId,
+              costoTotal,
+              precioMinimo: minPrice,
+              precioSugerido: parseFloat(precio_sugerido),
+              totalFotos: fotos.length
+            }
+      )
     ]);
 
     await client.query('COMMIT');
@@ -468,10 +518,23 @@ router.post('/', async (req, res) => {
       ) as imagenes
       FROM laptops l 
       LEFT JOIN usuarios u ON l.responsable_id = u.id 
-      WHERE l.id = $1;
-    `, [newLaptop.id]);
+      WHERE l.id = ANY($1::int[])
+      ORDER BY l.id ASC;
+    `, [createdIds]);
 
-    res.status(201).json(fullLaptopRes.rows[0]);
+    if (cantidad === 1) {
+      return res.status(201).json(fullLaptopRes.rows[0]);
+    }
+
+    res.status(201).json({
+      ...fullLaptopRes.rows[0],
+      createdCount: fullLaptopRes.rows.length,
+      serialRange: {
+        from: createdSeries[0],
+        to: createdSeries[createdSeries.length - 1]
+      },
+      createdLaptops: fullLaptopRes.rows
+    });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Error registrando laptop:', err);
@@ -505,7 +568,8 @@ router.put('/:id', async (req, res) => {
       precio_minimo,
       precio_sugerido,
       estado,
-      responsable_id
+      responsable_id,
+      visible_vendedores
     } = req.body;
 
     const parseOptionalNum = (val) => {
@@ -548,14 +612,17 @@ router.put('/:id', async (req, res) => {
           precio_sugerido = COALESCE($12, precio_sugerido),
           estado = COALESCE($13, estado),
           responsable_id = COALESCE($14, responsable_id),
+          visible_vendedores = COALESCE($15, visible_vendedores),
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = $15
+      WHERE id = $16
       RETURNING *, (precio_minimo - (costo_adquisicion + gastos_adquisicion)) as ganancia_base;
     `, [
       marca, modelo, numero_serie, condicion,
       procesador, ram, almacenamiento, pantalla,
       parsedCostoAdq, parsedGastosAdq, parsedPrecioMin, parsedPrecioSug,
-      estado, responsable_id ? parseInt(responsable_id, 10) : null, id
+      estado, responsable_id ? parseInt(responsable_id, 10) : null,
+      typeof visible_vendedores === 'boolean' ? visible_vendedores : null,
+      id
     ]);
 
     if (result.rows.length === 0) {
@@ -632,19 +699,23 @@ router.delete('/:id/fotos/:fotoId', async (req, res) => {
 
     const img = imgRes.rows[0];
 
-    // Eliminar archivo físico del disco si existe
-    const fileName = path.basename(img.url);
-    const filePath = path.join(uploadsDir, fileName);
-    if (fs.existsSync(filePath)) {
-      try {
-        fs.unlinkSync(filePath);
-      } catch (e) {
-        console.warn('Aviso: No se pudo eliminar archivo físico de imagen:', e.message);
-      }
-    }
-
     // Eliminar registro de la base de datos
     await db.query('DELETE FROM laptop_imagenes WHERE id = $1;', [fotoId]);
+
+    // Eliminar archivo físico del disco SOLO si ninguna otra laptop (ej. del mismo lote) comparte la misma URL
+    const refsRes = await db.query('SELECT COUNT(*)::int AS refs FROM laptop_imagenes WHERE url = $1;', [img.url]);
+    const remainingRefs = parseInt(refsRes.rows[0]?.refs || 0, 10);
+    if (remainingRefs === 0) {
+      const fileName = path.basename(img.url);
+      const filePath = path.join(uploadsDir, fileName);
+      if (fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch (e) {
+          console.warn('Aviso: No se pudo eliminar archivo físico de imagen:', e.message);
+        }
+      }
+    }
 
     // Si la fotografía eliminada era la portada, promover la siguiente fotografía disponible
     if (img.es_portada) {
@@ -807,6 +878,10 @@ router.post('/:id/reservar', async (req, res) => {
 
     const laptop = laptopRes.rows[0];
 
+    if (!checkAdminRole(req) && laptop.visible_vendedores === false) {
+      return res.status(404).json({ error: 'Laptop no encontrada o no disponible.' });
+    }
+
     if (laptop.estado === 'vendida') {
       return res.status(400).json({ error: 'Esta laptop ya ha sido vendida y no se puede reservar.' });
     }
@@ -902,6 +977,17 @@ router.post('/:id/cancelar-reserva', async (req, res) => {
       return res.status(400).json({ error: 'La laptop no se encuentra en estado reservada.' });
     }
 
+    // Impedir liberar manualmente una laptop bloqueada por una venta pendiente de confirmación del Administrador
+    const pendingSaleRes = await db.query(
+      "SELECT codigo_venta FROM ventas WHERE laptop_id = $1 AND estado = 'pendiente' LIMIT 1;",
+      [id]
+    );
+    if (pendingSaleRes.rows.length > 0) {
+      return res.status(400).json({
+        error: `Esta laptop está bloqueada por la venta pendiente ${pendingSaleRes.rows[0].codigo_venta}. El Administrador debe confirmarla o rechazarla desde Registro de Ventas.`
+      });
+    }
+
     // RBAC: Solo quien reservó o un administrador pueden cancelarla
     let canCancel = false;
     if (reqUserId) {
@@ -980,6 +1066,118 @@ router.delete('/:id', async (req, res) => {
   } catch (err) {
     console.error('Error eliminando laptop:', err);
     res.status(500).json({ error: 'Error al eliminar laptop.' });
+  }
+});
+
+// Cambiar visibilidad para vendedores en lote (Solo Administrador)
+router.patch('/bulk-vendor-visibility', async (req, res) => {
+  if (!checkAdminRole(req)) {
+    return res.status(403).json({
+      error: 'Permiso denegado. Solo el Administrador puede cambiar la visibilidad para vendedores.'
+    });
+  }
+
+  try {
+    const { laptop_ids, visible_vendedores } = req.body;
+    const ids = Array.from(
+      new Set((Array.isArray(laptop_ids) ? laptop_ids : []).map((id) => parseInt(id, 10)).filter((id) => !isNaN(id)))
+    );
+
+    if (ids.length === 0 || typeof visible_vendedores !== 'boolean') {
+      return res.status(400).json({ error: 'Debes indicar las laptops y el estado de visibilidad (true/false).' });
+    }
+
+    const updateRes = await db.query(`
+      UPDATE laptops
+      SET visible_vendedores = $1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ANY($2::int[])
+      RETURNING id, marca, modelo, numero_serie, visible_vendedores;
+    `, [visible_vendedores, ids]);
+
+    if (updateRes.rows.length === 0) {
+      return res.status(404).json({ error: 'No se encontraron laptops para actualizar.' });
+    }
+
+    await db.query(`
+      INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalles_json)
+      VALUES ($1, 'CAMBIAR_VISIBILIDAD_VENDEDORES', 'laptops', $2, $3);
+    `, [
+      req.user?.id || null,
+      updateRes.rows[0].id,
+      JSON.stringify({
+        cantidad: updateRes.rows.length,
+        visible_vendedores,
+        series: updateRes.rows.map((r) => r.numero_serie)
+      })
+    ]);
+
+    res.json({
+      success: true,
+      updatedCount: updateRes.rows.length,
+      visible_vendedores,
+      message: visible_vendedores
+        ? `Se mostraron ${updateRes.rows.length} laptop(s) nuevamente a los vendedores.`
+        : `Se ocultaron ${updateRes.rows.length} laptop(s) a los vendedores (visibles solo para Administrador).`
+    });
+  } catch (err) {
+    console.error('Error cambiando visibilidad en lote:', err);
+    res.status(500).json({ error: 'Error al cambiar visibilidad de laptops.' });
+  }
+});
+
+// Ocultar o mostrar una laptop individual para Vendedores (Solo Administrador)
+router.patch('/:id/toggle-vendor-visibility', async (req, res) => {
+  if (!checkAdminRole(req)) {
+    return res.status(403).json({
+      error: 'Permiso denegado. Solo el Administrador puede cambiar la visibilidad para vendedores.'
+    });
+  }
+
+  try {
+    const { id } = req.params;
+    const { visible_vendedores } = req.body || {};
+
+    let updateRes;
+    if (typeof visible_vendedores === 'boolean') {
+      updateRes = await db.query(
+        'UPDATE laptops SET visible_vendedores = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id, marca, modelo, numero_serie, visible_vendedores;',
+        [visible_vendedores, id]
+      );
+    } else {
+      updateRes = await db.query(
+        'UPDATE laptops SET visible_vendedores = NOT COALESCE(visible_vendedores, TRUE), updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING id, marca, modelo, numero_serie, visible_vendedores;',
+        [id]
+      );
+    }
+
+    if (updateRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Laptop no encontrada.' });
+    }
+
+    const item = updateRes.rows[0];
+
+    await db.query(`
+      INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalles_json)
+      VALUES ($1, 'CAMBIAR_VISIBILIDAD_VENDEDORES', 'laptops', $2, $3);
+    `, [
+      req.user?.id || null,
+      item.id,
+      JSON.stringify({
+        laptop: `${item.marca} ${item.modelo} (${item.numero_serie})`,
+        visible_vendedores: item.visible_vendedores
+      })
+    ]);
+
+    res.json({
+      success: true,
+      message: item.visible_vendedores
+        ? `Laptop ${item.marca} ${item.modelo} (${item.numero_serie}) ahora es visible para vendedores.`
+        : `Laptop ${item.marca} ${item.modelo} (${item.numero_serie}) ocultada a vendedores (solo visible para Administrador).`,
+      laptop: item
+    });
+  } catch (err) {
+    console.error('Error al cambiar visibilidad para vendedores:', err);
+    res.status(500).json({ error: 'Error al cambiar visibilidad para vendedores.' });
   }
 });
 

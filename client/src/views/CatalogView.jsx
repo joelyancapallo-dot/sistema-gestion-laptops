@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { 
   Laptop, 
   Plus, 
@@ -21,10 +21,15 @@ import {
   Camera,
   UploadCloud,
   Eye,
+  EyeOff,
   Star,
   ArrowUpDown,
   SlidersHorizontal,
-  RotateCcw
+  RotateCcw,
+  Layers,
+  LayoutGrid,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import ImageGalleryModal from '../components/ImageGalleryModal';
@@ -41,10 +46,16 @@ export default function CatalogView({
   const [selectedEstado, setSelectedEstado] = useState('en_stock');
   const [selectedCondicion, setSelectedCondicion] = useState('');
   const [selectedResponsable, setSelectedResponsable] = useState('');
+  const [selectedVisibilidad, setSelectedVisibilidad] = useState('');
+  const [togglingVisibilityId, setTogglingVisibilityId] = useState(null);
   const [sortBy, setSortBy] = useState('recientes');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingLaptop, setEditingLaptop] = useState(null);
   const [missingCostWarning, setMissingCostWarning] = useState(false);
+  const [nextSerialNum, setNextSerialNum] = useState(1);
+  const [batchNotice, setBatchNotice] = useState(null);
+  const [viewMode, setViewMode] = useState('individual'); // 'individual' | 'grouped'
+  const [expandedGroups, setExpandedGroups] = useState({});
 
   // Modal de Galería Ampliada de Fotografías (Visible para Vendedores y Admin)
   const [galleryLaptop, setGalleryLaptop] = useState(null);
@@ -148,6 +159,7 @@ export default function CatalogView({
     marca: 'Lenovo',
     modelo: '',
     numero_serie: '',
+    cantidad: '1',
     condicion: 'seminueva',
     procesador: '',
     ram: '16GB',
@@ -158,7 +170,8 @@ export default function CatalogView({
     precio_minimo: '',
     precio_sugerido: '',
     estado: 'disponible',
-    responsable_id: vendors[0]?.id || ''
+    responsable_id: vendors[0]?.id || '',
+    visible_vendedores: true
   });
 
   const openNewModal = async () => {
@@ -166,6 +179,7 @@ export default function CatalogView({
     setMissingCostWarning(false);
     setUploadedFotos([]);
     let nextSerial = 'SN-00001';
+    let parsedNextNum = 1;
     try {
       const res = await fetch('/api/laptops/next-serial');
       if (res.ok) {
@@ -173,15 +187,20 @@ export default function CatalogView({
         if (data.nextSerial) {
           nextSerial = data.nextSerial;
         }
+        if (data.nextNum) {
+          parsedNextNum = parseInt(data.nextNum, 10) || 1;
+        }
       }
     } catch (err) {
       console.error('Error al obtener siguiente número de serie:', err);
     }
 
+    setNextSerialNum(parsedNextNum);
     setFormData({
       marca: 'Lenovo',
       modelo: '',
       numero_serie: nextSerial,
+      cantidad: '1',
       condicion: 'seminueva',
       procesador: '',
       ram: '16GB',
@@ -192,7 +211,8 @@ export default function CatalogView({
       precio_minimo: '',
       precio_sugerido: '',
       estado: 'disponible',
-      responsable_id: currentUser?.rol === 'vendedor' ? currentUser.id : (vendors[0]?.id || '')
+      responsable_id: currentUser?.rol === 'vendedor' ? currentUser.id : (vendors[0]?.id || ''),
+      visible_vendedores: true
     });
     setIsModalOpen(true);
   };
@@ -266,6 +286,7 @@ export default function CatalogView({
       marca: source.marca,
       modelo: source.modelo,
       numero_serie: source.numero_serie,
+      cantidad: '1',
       condicion: source.condicion,
       procesador: source.procesador || '',
       ram: source.ram || '',
@@ -276,7 +297,8 @@ export default function CatalogView({
       precio_minimo: source.precio_minimo,
       precio_sugerido: source.precio_sugerido,
       estado: source.estado,
-      responsable_id: source.responsable_id || vendors[0]?.id || ''
+      responsable_id: source.responsable_id || vendors[0]?.id || '',
+      visible_vendedores: source.visible_vendedores !== false
     });
     setIsModalOpen(true);
   };
@@ -400,6 +422,22 @@ export default function CatalogView({
            ' (' + d.toLocaleDateString('es-PE', { day: '2-digit', month: 'short' }) + ')';
   };
 
+  const parsedBatchQuantity = useMemo(() => {
+    if (editingLaptop) return 1;
+    const n = parseInt(formData.cantidad, 10);
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(100, n);
+  }, [editingLaptop, formData.cantidad]);
+
+  const serialRangePreview = useMemo(() => {
+    if (editingLaptop || parsedBatchQuantity <= 1) {
+      return formData.numero_serie || `SN-${String(nextSerialNum).padStart(5, '0')}`;
+    }
+    const startSerial = `SN-${String(nextSerialNum).padStart(5, '0')}`;
+    const endSerial = `SN-${String(nextSerialNum + parsedBatchQuantity - 1).padStart(5, '0')}`;
+    return `${startSerial} → ${endSerial}`;
+  }, [editingLaptop, parsedBatchQuantity, formData.numero_serie, nextSerialNum]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
@@ -408,14 +446,72 @@ export default function CatalogView({
         fotos: uploadedFotos,
         imagenes: uploadedFotos
       };
-      if (editingLaptop && String(formData.costo_adquisicion).trim() === '') {
-        delete payload.costo_adquisicion;
+      if (editingLaptop) {
+        delete payload.cantidad;
+        if (String(formData.costo_adquisicion).trim() === '') {
+          delete payload.costo_adquisicion;
+        }
+      } else {
+        const qty = parseInt(formData.cantidad, 10);
+        if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+          alert('La cantidad de unidades del lote debe ser un número entero entre 1 y 100.');
+          return;
+        }
+        payload.cantidad = qty;
       }
       const result = await onSaveLaptop(payload, !!editingLaptop, editingLaptop ? editingLaptop.id : null);
       if (result && result.success === false) return;
+      if (!editingLaptop && result?.data?.createdCount > 1) {
+        const { createdCount, serialRange } = result.data;
+        setBatchNotice(
+          `Se registraron ${createdCount} unidades idénticas de ${formData.marca} ${formData.modelo} (${serialRange?.from} al ${serialRange?.to}). En el catálogo público aparecen agrupadas automáticamente.`
+        );
+      }
       setIsModalOpen(false);
     } catch (err) {
       alert('Error guardando laptop: ' + err.message);
+    }
+  };
+
+  const handleToggleVendorVisibility = async (laptop) => {
+    if (!isAdmin || !laptop?.id) return;
+    const nextVisible = laptop.visible_vendedores === false;
+    try {
+      setTogglingVisibilityId(laptop.id);
+      const res = await fetch(`/api/laptops/${laptop.id}/toggle-vendor-visibility`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visible_vendedores: nextVisible })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al cambiar visibilidad para vendedores.');
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setTogglingVisibilityId(null);
+    }
+  };
+
+  const handleBulkGroupVisibility = async (group, makeVisible) => {
+    if (!isAdmin || !group?.units?.length) return;
+    try {
+      setTogglingVisibilityId(group.key);
+      const res = await fetch('/api/laptops/bulk-vendor-visibility', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          laptop_ids: group.units.map(u => u.id),
+          visible_vendedores: makeVisible
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al cambiar visibilidad del grupo.');
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setTogglingVisibilityId(null);
     }
   };
 
@@ -424,6 +520,7 @@ export default function CatalogView({
     (selectedEstado && selectedEstado !== 'en_stock') || 
     selectedCondicion || 
     selectedResponsable || 
+    selectedVisibilidad ||
     sortBy !== 'recientes'
   );
 
@@ -432,8 +529,14 @@ export default function CatalogView({
     setSelectedEstado('en_stock');
     setSelectedCondicion('');
     setSelectedResponsable('');
+    setSelectedVisibilidad('');
     setSortBy('recientes');
   };
+
+  const hiddenFromVendorsCount = useMemo(
+    () => laptops.filter(l => l.visible_vendedores === false).length,
+    [laptops]
+  );
 
   // Filtrado y ordenación de laptops
   const filteredLaptops = laptops
@@ -450,8 +553,10 @@ export default function CatalogView({
         (selectedEstado === 'en_stock' ? (l.estado === 'disponible' || l.estado === 'reservada') : l.estado === selectedEstado);
       const matchesCondicion = !selectedCondicion || l.condicion === selectedCondicion;
       const matchesResponsable = !selectedResponsable || String(l.responsable_id) === String(selectedResponsable);
+      const matchesVisibilidad = !isAdmin || !selectedVisibilidad ||
+        (selectedVisibilidad === 'solo_admin' ? l.visible_vendedores === false : l.visible_vendedores !== false);
 
-      return matchesSearch && matchesEstado && matchesCondicion && matchesResponsable;
+      return matchesSearch && matchesEstado && matchesCondicion && matchesResponsable && matchesVisibilidad;
     })
     .sort((a, b) => {
       const priceA = parseFloat(a.precio_sugerido || a.precio_minimo || 0);
@@ -476,8 +581,131 @@ export default function CatalogView({
       }
     });
 
+  // Agrupación opcional por modelo/especificaciones para vista compacta en inventario interno
+  const groupedLaptops = useMemo(() => {
+    const norm = (v) => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const map = new Map();
+
+    for (const l of filteredLaptops) {
+      const key = [
+        norm(l.marca),
+        norm(l.modelo),
+        norm(l.condicion),
+        norm(l.procesador),
+        norm(l.ram),
+        norm(l.almacenamiento),
+        norm(l.pantalla),
+        Number(l.precio_minimo || 0).toFixed(2),
+        Number(l.precio_sugerido || 0).toFixed(2),
+        l.en_oferta ? 'oferta' : 'normal',
+        l.en_oferta && l.precio_oferta ? Number(l.precio_oferta).toFixed(2) : '0.00'
+      ].join('|');
+
+      if (!map.has(key)) {
+        map.set(key, { key, units: [] });
+      }
+      map.get(key).units.push(l);
+    }
+
+    const groups = Array.from(map.values()).map(({ key, units }) => {
+      const sortedUnits = [...units].sort((a, b) => {
+        const rank = { disponible: 0, reservada: 1, vendida: 2 };
+        const diff = (rank[a.estado] ?? 3) - (rank[b.estado] ?? 3);
+        if (diff !== 0) return diff;
+        return (a.id || 0) - (b.id || 0);
+      });
+
+      const rep =
+        sortedUnits.find(u => u.foto_portada || (u.imagenes && u.imagenes.length > 0)) ||
+        sortedUnits[0];
+
+      const disponibles = sortedUnits.filter(u => u.estado === 'disponible');
+      const reservadas = sortedUnits.filter(u => u.estado === 'reservada');
+      const vendidas = sortedUnits.filter(u => u.estado === 'vendida');
+      const hiddenCount = sortedUnits.filter(u => u.visible_vendedores === false).length;
+      const maxId = Math.max(...sortedUnits.map(u => Number(u.id) || 0));
+
+      const responsables = Array.from(
+        new Set(sortedUnits.map(u => u.responsable_nombre || 'Sin asignar'))
+      );
+
+      const bloques = Array.from(
+        new Set(
+          sortedUnits
+            .filter(u => u.bloque_distribuidor)
+            .map(u => `${u.bloque_codigo} · ${u.bloque_distribuidor}`)
+        )
+      );
+
+      return {
+        key,
+        rep,
+        maxId,
+        units: sortedUnits,
+        disponiblesCount: disponibles.length,
+        reservadasCount: reservadas.length,
+        vendidasCount: vendidas.length,
+        hiddenCount,
+        allHidden: hiddenCount === sortedUnits.length && sortedUnits.length > 0,
+        firstAvailable: disponibles[0] || null,
+        responsables,
+        bloques
+      };
+    });
+
+    groups.sort((a, b) => {
+      const priceA = parseFloat(a.rep.precio_sugerido || a.rep.precio_minimo || 0);
+      const priceB = parseFloat(b.rep.precio_sugerido || b.rep.precio_minimo || 0);
+      const marcaA = (a.rep.marca || '').toLowerCase();
+      const marcaB = (b.rep.marca || '').toLowerCase();
+      const modeloA = (a.rep.modelo || '').toLowerCase();
+      const modeloB = (b.rep.modelo || '').toLowerCase();
+
+      switch (sortBy) {
+        case 'precio_asc':
+          return priceA - priceB;
+        case 'precio_desc':
+          return priceB - priceA;
+        case 'marca_asc':
+          return marcaA.localeCompare(marcaB, 'es') || modeloA.localeCompare(modeloB, 'es');
+        case 'marca_desc':
+          return marcaB.localeCompare(marcaA, 'es') || modeloB.localeCompare(modeloA, 'es');
+        case 'recientes':
+        default:
+          return b.maxId - a.maxId;
+      }
+    });
+
+    return groups;
+  }, [filteredLaptops, sortBy]);
+
+  const toggleGroupExpand = (groupKey) => {
+    setExpandedGroups(prev => ({
+      ...prev,
+      [groupKey]: !prev[groupKey]
+    }));
+  };
+
   return (
     <div className="space-y-6">
+      
+      {/* Notificación de registro por lote */}
+      {batchNotice && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center justify-between gap-3 text-xs font-bold shadow-xs">
+          <div className="flex items-center space-x-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{batchNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBatchNotice(null)}
+            className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700"
+            title="Cerrar aviso"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       
       {/* Header */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -570,25 +798,84 @@ export default function CatalogView({
 
         {/* Barra de Responsable y Resumen de Filtros */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
-          <div className="flex items-center space-x-2">
-            <span className="text-slate-400 font-medium">Custodia física:</span>
-            <select 
-              value={selectedResponsable} 
-              onChange={(e) => setSelectedResponsable(e.target.value)}
-              className="py-1 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium text-slate-700 text-xs"
-            >
-              <option value="">Todos los Responsables</option>
-              {vendors.map(v => (
-                <option key={v.id} value={v.id}>
-                  {v.nombre}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center space-x-2">
+              <span className="text-slate-400 font-medium">Custodia física:</span>
+              <select 
+                value={selectedResponsable} 
+                onChange={(e) => setSelectedResponsable(e.target.value)}
+                className="py-1 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium text-slate-700 text-xs"
+              >
+                <option value="">Todos los Responsables</option>
+                {vendors.map(v => (
+                  <option key={v.id} value={v.id}>
+                    {v.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isAdmin && (
+              <div className="flex items-center space-x-2">
+                <span className="text-slate-400 font-medium">Visibilidad:</span>
+                <select
+                  value={selectedVisibilidad}
+                  onChange={(e) => setSelectedVisibilidad(e.target.value)}
+                  className={`py-1 px-2.5 rounded-lg border text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+                    selectedVisibilidad === 'solo_admin'
+                      ? 'bg-violet-50 border-violet-300 text-violet-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <option value="">Todas ({laptops.length})</option>
+                  <option value="visible">Visibles a Vendedores ({laptops.length - hiddenFromVendorsCount})</option>
+                  <option value="solo_admin">🔒 Solo Admin / Ocultas ({hiddenFromVendorsCount})</option>
+                </select>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center space-x-3 ml-auto">
+          <div className="flex flex-wrap items-center gap-3 ml-auto">
+            {/* Alternador de Vista: Individual vs Agrupado por Modelo */}
+            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setViewMode('individual')}
+                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  viewMode === 'individual'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Ver cada unidad física por número de serie"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Individual</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('grouped')}
+                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  viewMode === 'grouped'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Agrupar unidades idénticas por modelo y especificaciones"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Agrupado ({groupedLaptops.length})</span>
+              </button>
+            </div>
+
             <span className="text-slate-500 font-medium">
-              Mostrando <strong className="text-slate-800">{filteredLaptops.length}</strong> de <strong className="text-slate-800">{laptops.length}</strong> laptops
+              {viewMode === 'grouped' ? (
+                <>
+                  Mostrando <strong className="text-slate-800">{groupedLaptops.length}</strong> modelos (<strong className="text-slate-800">{filteredLaptops.length}</strong> unidades)
+                </>
+              ) : (
+                <>
+                  Mostrando <strong className="text-slate-800">{filteredLaptops.length}</strong> de <strong className="text-slate-800">{laptops.length}</strong> laptops
+                </>
+              )}
             </span>
 
             {hasActiveFilters && (
@@ -606,12 +893,390 @@ export default function CatalogView({
         </div>
       </div>
 
-      {/* Grid de Tarjetas de Laptops */}
+      {/* Grid de Tarjetas de Laptops (Individual o Agrupado por Modelo) */}
+      {viewMode === 'grouped' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+          {groupedLaptops.length > 0 ? (
+            groupedLaptops.map((group) => {
+              const l = group.rep;
+              const isExpanded = Boolean(expandedGroups[group.key]);
+              const hasCostoAdq = l.costo_adquisicion !== undefined && l.costo_adquisicion !== null && String(l.costo_adquisicion).trim() !== '';
+              const costoTotal = hasCostoAdq ? (parseFloat(l.costo_adquisicion) + parseFloat(l.gastos_adquisicion || 0)) : null;
+              const gananciaBase = costoTotal !== null ? (parseFloat(l.precio_minimo) - costoTotal) : null;
+              const firstSerial = group.units[0]?.numero_serie;
+              const lastSerial = group.units[group.units.length - 1]?.numero_serie;
+
+              return (
+                <div
+                  key={group.key}
+                  className={`bg-white rounded-2xl border p-4 shadow-sm flex flex-col justify-between transition-all hover:shadow-md ${
+                    isAdmin && group.allHidden
+                      ? 'border-violet-300 ring-1 ring-violet-300/70 bg-violet-50/20'
+                      : group.disponiblesCount > 0
+                        ? 'border-slate-200'
+                        : group.reservadasCount > 0
+                          ? 'border-amber-300 ring-1 ring-amber-300/60 bg-amber-50/15'
+                          : 'border-slate-100 opacity-75 bg-slate-50/50'
+                  }`}
+                >
+                  <div>
+                    {/* Fotografía de Portada */}
+                    <div
+                      onClick={() => openGalleryModal(l)}
+                      className="relative w-full h-44 sm:h-48 rounded-xl overflow-hidden bg-slate-100 mb-3 cursor-pointer group border border-slate-200/80 shadow-xs"
+                      title="Haz clic para ver la galería completa de fotografías"
+                    >
+                      {l.foto_portada || (l.imagenes && l.imagenes.length > 0) ? (
+                        <>
+                          <img
+                            src={l.foto_portada || l.imagenes[0].url}
+                            alt={`${l.marca} ${l.modelo}`}
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-slate-950/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <span className="px-3 py-1.5 bg-slate-900/85 backdrop-blur-sm text-white text-xs font-bold rounded-xl flex items-center space-x-1.5 shadow-lg">
+                              <Eye className="w-3.5 h-3.5 text-blue-400" />
+                              <span>Ver Galería ({l.imagenes?.length || 1})</span>
+                            </span>
+                          </div>
+                          {l.imagenes && l.imagenes.length > 1 && (
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-slate-900/80 backdrop-blur-sm text-white text-[10px] font-bold flex items-center space-x-1 shadow">
+                              <Camera className="w-3 h-3 text-blue-300" />
+                              <span>{l.imagenes.length}</span>
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 bg-gradient-to-br from-slate-50 to-slate-100">
+                          <div className="w-12 h-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-slate-400 mb-1 border border-slate-200">
+                            <Laptop className="w-6 h-6 text-slate-400" />
+                          </div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                            Sin fotografía
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Contador de unidades agrupadas */}
+                      <span className="absolute top-2 right-2 px-2.5 py-1 rounded-lg bg-slate-900/85 backdrop-blur-sm text-white text-[10px] font-extrabold flex items-center space-x-1 shadow">
+                        <Layers className="w-3 h-3 text-emerald-400" />
+                        <span>
+                          {group.units.length} {group.units.length === 1 ? 'unidad' : 'unidades'}
+                        </span>
+                      </span>
+
+                      {isAdmin && group.hiddenCount > 0 && (
+                        <span className="absolute top-2 left-2 px-2 py-1 rounded-lg bg-violet-700/95 backdrop-blur-sm text-white text-[10px] font-extrabold flex items-center space-x-1 shadow">
+                          <EyeOff className="w-3 h-3" />
+                          <span>
+                            {group.allHidden ? 'Solo Admin' : `${group.hiddenCount} solo Admin`}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Fila Superior: Marca y Contadores de Stock */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+                      <span className="font-extrabold text-xs text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                        {l.marca}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          l.condicion === 'nueva' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
+                        }`}>
+                          {l.condicion}
+                        </span>
+                        {group.disponiblesCount > 0 && (
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-500 text-white">
+                            Stock: {group.disponiblesCount} {group.disponiblesCount === 1 ? 'disponible' : 'disponibles'}
+                          </span>
+                        )}
+                        {group.reservadasCount > 0 && (
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-500 text-white">
+                            {group.reservadasCount} reserv.
+                          </span>
+                        )}
+                        {group.vendidasCount > 0 && (
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-slate-400 text-white">
+                            {group.vendidasCount} vend.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Modelo y Resumen de Series */}
+                    <h3 className="font-extrabold text-slate-900 text-sm">{l.modelo}</h3>
+                    <div className="font-mono text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>
+                        Series:{' '}
+                        <span className="text-slate-600 font-medium">
+                          {group.units.length === 1 ? firstSerial : `${firstSerial} … ${lastSerial}`}
+                        </span>
+                      </span>
+                      {isAdmin && group.bloques.length > 0 && (
+                        <span className="font-sans inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-bold">
+                          {group.bloques.length === 1 ? group.bloques[0] : `${group.bloques.length} bloques`}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Resumen de Custodia */}
+                    <div className="mt-2.5 p-2 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between text-xs gap-2">
+                      <div className="flex items-center space-x-1.5 overflow-hidden">
+                        <UserCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <div className="truncate">
+                          <span className="text-[10px] text-indigo-500 font-bold block uppercase tracking-wider leading-none">
+                            Custodia Física:
+                          </span>
+                          <span className="font-extrabold text-indigo-900 text-[11px] truncate block">
+                            {group.responsables.join(', ')}
+                          </span>
+                        </div>
+                      </div>
+                      {group.firstAvailable && (
+                        <button
+                          type="button"
+                          onClick={() => openReserveModal(group.firstAvailable)}
+                          className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[10px] font-bold shadow-xs flex items-center space-x-1 transition-colors shrink-0"
+                          title={`Reservar unidad disponible ${group.firstAvailable.numero_serie} por 24 horas`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Reservar 1 ud.</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Especificaciones */}
+                    <div className="mt-3 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 space-y-1">
+                      <div className="flex items-center space-x-1.5">
+                        <Cpu className="w-3.5 h-3.5 text-slate-400" />
+                        <span className="truncate">{l.procesador || 'Intel / AMD'}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span>RAM: <strong>{l.ram || '8GB'}</strong></span>
+                        <span>Disco: <strong>{l.almacenamiento || '256GB SSD'}</strong></span>
+                        <span>Pantalla: <strong>{l.pantalla || '15.6" FHD'}</strong></span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Precios y Desplegable de Unidades Individuales */}
+                  <div className="mt-4 pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">
+                          Precio Mínimo:
+                        </span>
+                        <span className="font-black text-sm text-slate-900">
+                          {formatCurrency(l.precio_minimo)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">
+                          Precio Sugerido:
+                        </span>
+                        <span className="font-extrabold text-sm text-blue-600">
+                          {formatCurrency(l.precio_sugerido)}
+                        </span>
+                        {l.en_oferta && l.precio_oferta && (
+                          <span className="block text-[10px] font-extrabold text-rose-600 mt-0.5">
+                            🔥 Oferta: {formatCurrency(l.precio_oferta)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isAdmin && (
+                      <div className="p-2 rounded-lg bg-emerald-50/60 border border-emerald-100 text-[11px] space-y-0.5">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Costo Total Ref.:</span>
+                          <span className="font-medium">
+                            {costoTotal !== null ? formatCurrency(costoTotal) : <span className="text-amber-700 font-bold">Falta costo</span>}
+                          </span>
+                        </div>
+                        <div className="flex justify-between font-bold text-emerald-800 pt-0.5 border-t border-emerald-200/60">
+                          <span>Ganancia Base Unit.:</span>
+                          <span>{gananciaBase !== null ? `+${formatCurrency(gananciaBase)}` : '—'}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={togglingVisibilityId === group.key}
+                        onClick={() => handleBulkGroupVisibility(group, group.allHidden)}
+                        className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-bold border flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-60 ${
+                          group.allHidden
+                            ? 'bg-violet-600 hover:bg-violet-700 text-white border-violet-600'
+                            : 'bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-200'
+                        }`}
+                      >
+                        {group.allHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        <span>
+                          {group.allHidden
+                            ? `Mostrar ${group.units.length === 1 ? 'unidad' : 'lote'} a vendedores`
+                            : `Ocultar ${group.units.length === 1 ? 'unidad' : 'lote'} a vendedores`}
+                        </span>
+                      </button>
+                    )}
+
+                    {/* Botón para desplegar unidades individuales por serie */}
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupExpand(group.key)}
+                      className="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200/80 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-between transition-colors"
+                    >
+                      <span className="flex items-center space-x-1.5">
+                        <Layers className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          {isExpanded ? 'Ocultar' : 'Ver'} {group.units.length} {group.units.length === 1 ? 'unidad individual' : 'unidades individuales'}
+                        </span>
+                      </span>
+                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+
+                    {/* Lista desplegable de cada unidad con sus acciones */}
+                    {isExpanded && (
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5 pt-1">
+                        {group.units.map((u) => {
+                          const uDisp = u.estado === 'disponible';
+                          const uRes = u.estado === 'reservada';
+                          return (
+                            <div
+                              key={u.id}
+                              className={`p-2 rounded-xl border text-[11px] space-y-1.5 ${
+                                uDisp
+                                  ? 'bg-slate-50/80 border-slate-200'
+                                  : uRes
+                                    ? 'bg-amber-50/80 border-amber-200'
+                                    : 'bg-slate-100/60 border-slate-200 opacity-75'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center space-x-1.5">
+                                  <span className="font-mono font-bold text-slate-800">{u.numero_serie}</span>
+                                  {isAdmin && u.visible_vendedores === false && (
+                                    <span className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 border border-violet-200 text-[9px] font-extrabold">
+                                      🔒 Solo Admin
+                                    </span>
+                                  )}
+                                </div>
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                  uDisp ? 'bg-emerald-500 text-white' :
+                                  uRes ? 'bg-amber-500 text-white' :
+                                  'bg-slate-400 text-white'
+                                }`}>
+                                  {u.estado}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-600">
+                                <span className="truncate">
+                                  Custodia: <strong className="text-indigo-900">{u.responsable_nombre || 'Sin asignar'}</strong>
+                                </span>
+                                {isAdmin && u.bloque_codigo && (
+                                  <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-bold">
+                                    {u.bloque_codigo}
+                                  </span>
+                                )}
+                              </div>
+                              {uRes && (
+                                <div className="text-[10px] text-amber-900">
+                                  {u.reserva_expira_at ? (
+                                    <>Reservada por <strong>{u.reservado_por_nombre || 'Vendedor'}</strong> ({getTimeRemaining(u.reserva_expira_at)})</>
+                                  ) : (
+                                    <>⏳ <strong>Venta pendiente de confirmación</strong> ({u.cliente_reserva || u.reservado_por_nombre || 'Revisión Admin'})</>
+                                  )}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center justify-end gap-1 pt-1 border-t border-slate-200/70">
+                                {uDisp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openReserveModal(u)}
+                                    className="px-2 py-0.5 bg-amber-500 hover:bg-amber-600 text-white rounded-md text-[10px] font-bold"
+                                  >
+                                    Reservar
+                                  </button>
+                                )}
+                                {uRes && u.reserva_expira_at && (isAdmin || u.reservado_por === currentUser?.id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCancelReservation(u)}
+                                    className="px-2 py-0.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-md text-[10px] font-bold"
+                                  >
+                                    Liberar
+                                  </button>
+                                )}
+                                {uDisp && isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openTransferModal(u)}
+                                    className="px-2 py-0.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-md text-[10px] font-bold"
+                                  >
+                                    Transferir
+                                  </button>
+                                )}
+                                {isAdmin && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={togglingVisibilityId === u.id}
+                                      onClick={() => handleToggleVendorVisibility(u)}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border inline-flex items-center space-x-1 disabled:opacity-60 ${
+                                        u.visible_vendedores === false
+                                          ? 'bg-violet-600 hover:bg-violet-700 text-white border-violet-600'
+                                          : 'bg-violet-50 hover:bg-violet-100 text-violet-700 border-violet-200'
+                                      }`}
+                                      title={u.visible_vendedores === false ? 'Mostrar a vendedores' : 'Ocultar a vendedores'}
+                                    >
+                                      {u.visible_vendedores === false ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                      <span>{u.visible_vendedores === false ? 'Mostrar' : 'Ocultar'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(u)}
+                                      className="px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-[10px] font-bold"
+                                    >
+                                      Editar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (confirm(`¿Estás seguro de eliminar la unidad ${u.numero_serie} (${u.marca} ${u.modelo})?`)) {
+                                          onDeleteLaptop(u.id);
+                                        }
+                                      }}
+                                      className="p-1 text-red-500 hover:bg-red-50 rounded-md"
+                                      title="Eliminar unidad"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="col-span-full py-12 text-center text-slate-400">
+              No se encontraron laptops con los filtros seleccionados.
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredLaptops.length > 0 ? (
           filteredLaptops.map((l) => {
             const isDisponible = l.estado === 'disponible';
             const isReservada = l.estado === 'reservada';
+            const isHiddenFromVendors = l.visible_vendedores === false;
             const hasCostoAdq = l.costo_adquisicion !== undefined && l.costo_adquisicion !== null && String(l.costo_adquisicion).trim() !== '';
             const costoTotal = hasCostoAdq ? (parseFloat(l.costo_adquisicion) + parseFloat(l.gastos_adquisicion || 0)) : null;
             const gananciaBase = costoTotal !== null ? (parseFloat(l.precio_minimo) - costoTotal) : null;
@@ -620,9 +1285,11 @@ export default function CatalogView({
               <div 
                 key={l.id}
                 className={`bg-white rounded-2xl border p-4 shadow-sm flex flex-col justify-between transition-all hover:shadow-md ${
-                  isDisponible ? 'border-slate-200' : 
-                  isReservada ? 'border-amber-300 ring-1 ring-amber-300/60 bg-amber-50/15' : 
-                  'border-slate-100 opacity-70 bg-slate-50/50'
+                  isAdmin && isHiddenFromVendors
+                    ? 'border-violet-300 ring-1 ring-violet-300/70 bg-violet-50/20'
+                    : isDisponible ? 'border-slate-200' : 
+                      isReservada ? 'border-amber-300 ring-1 ring-amber-300/60 bg-amber-50/15' : 
+                      'border-slate-100 opacity-70 bg-slate-50/50'
                 }`}
               >
                 <div>
@@ -662,6 +1329,16 @@ export default function CatalogView({
                           Sin fotografía
                         </span>
                       </div>
+                    )}
+
+                    {isAdmin && isHiddenFromVendors && (
+                      <span
+                        className="absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-violet-700/95 backdrop-blur-sm text-white text-[10px] font-extrabold flex items-center space-x-1 shadow"
+                        title="Oculta a vendedores y al catálogo público (visible únicamente para Administrador)"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                        <span>Solo Admin</span>
+                      </span>
                     )}
                   </div>
 
@@ -737,15 +1414,15 @@ export default function CatalogView({
                     </div>
                   </div>
 
-                  {/* Banner de Reserva Activa con Cuenta Regresiva de 24h */}
+                  {/* Banner de Reserva Activa (24h o Bloqueo por Venta Pendiente de Confirmación) */}
                   {isReservada && (
                     <div className="mt-2.5 p-2.5 rounded-xl bg-amber-50/90 border border-amber-300 text-xs space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 flex items-center space-x-1">
                           <Clock className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
-                          <span>Stock Reservado (24 Horas)</span>
+                          <span>{l.reserva_expira_at ? 'Stock Reservado (24 Horas)' : 'Venta Pendiente de Confirmación'}</span>
                         </span>
-                        {(isAdmin || l.reservado_por === currentUser?.id) && (
+                        {l.reserva_expira_at && (isAdmin || l.reservado_por === currentUser?.id) && (
                           <button
                             onClick={() => handleCancelReservation(l)}
                             className="px-2 py-0.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 rounded-lg text-[10px] font-bold shadow-xs transition-colors flex items-center space-x-1"
@@ -757,20 +1434,26 @@ export default function CatalogView({
                         )}
                       </div>
                       <div className="text-[11px] text-amber-950 font-medium leading-tight">
-                        <span>A cargo de la reserva: </span>
+                        <span>{l.reserva_expira_at ? 'A cargo de la reserva: ' : 'Registrada por: '}</span>
                         <strong className="text-amber-900">{l.reservado_por_nombre || 'Vendedor'}</strong>
                         {l.cliente_reserva && (
                           <span className="block text-slate-600 text-[10px] font-normal mt-0.5">
-                            Cliente / Ref: {l.cliente_reserva}
+                            {l.reserva_expira_at ? `Cliente / Ref: ${l.cliente_reserva}` : l.cliente_reserva}
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center justify-between text-[10px] text-amber-800 pt-1 border-t border-amber-200/70 font-semibold">
-                        <span>Vence: {formatReservationExpiry(l.reserva_expira_at)}</span>
-                        <span className="bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-extrabold text-[10px]">
-                          {getTimeRemaining(l.reserva_expira_at)}
-                        </span>
-                      </div>
+                      {l.reserva_expira_at ? (
+                        <div className="flex items-center justify-between text-[10px] text-amber-800 pt-1 border-t border-amber-200/70 font-semibold">
+                          <span>Vence: {formatReservationExpiry(l.reserva_expira_at)}</span>
+                          <span className="bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-extrabold text-[10px]">
+                            {getTimeRemaining(l.reserva_expira_at)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-amber-900 pt-1 border-t border-amber-200/70 font-semibold">
+                          Esperando confirmación o rechazo del Administrador en Registro de Ventas.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -833,27 +1516,48 @@ export default function CatalogView({
                     </div>
                   )}
 
-                  {/* Acciones de Edición para Administrador */}
+                  {/* Acciones de Visibilidad y Edición para Administrador */}
                   {isAdmin && (
-                    <div className="pt-2 flex items-center justify-end space-x-2">
+                    <div className="pt-2 flex items-center justify-between gap-2">
                       <button
-                        onClick={() => openEditModal(l)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center space-x-1"
+                        type="button"
+                        disabled={togglingVisibilityId === l.id}
+                        onClick={() => handleToggleVendorVisibility(l)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center space-x-1 transition-colors disabled:opacity-60 ${
+                          isHiddenFromVendors
+                            ? 'bg-violet-600 hover:bg-violet-700 text-white border-violet-600 shadow-xs'
+                            : 'bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-200'
+                        }`}
+                        title={
+                          isHiddenFromVendors
+                            ? 'Actualmente oculta a vendedores. Haz clic para hacerla visible nuevamente.'
+                            : 'Ocultar esta laptop a los vendedores (visible únicamente para Administrador)'
+                        }
                       >
-                        <Edit className="w-3.5 h-3.5" />
-                        <span>Editar</span>
+                        {isHiddenFromVendors ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        <span>{isHiddenFromVendors ? 'Mostrar a vendedores' : 'Ocultar'}</span>
                       </button>
-                      <button
-                        onClick={() => {
-                          if (confirm(`¿Estás seguro de eliminar la laptop ${l.marca} ${l.modelo}?`)) {
-                            onDeleteLaptop(l.id);
-                          }
-                        }}
-                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
-                        title="Eliminar laptop"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+
+                      <div className="flex items-center space-x-1.5">
+                        <button
+                          onClick={() => openEditModal(l)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center space-x-1"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm(`¿Estás seguro de eliminar la laptop ${l.marca} ${l.modelo}?`)) {
+                              onDeleteLaptop(l.id);
+                            }
+                          }}
+                          className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
+                          title="Eliminar laptop"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -868,6 +1572,7 @@ export default function CatalogView({
           </div>
         )}
       </div>
+      )}
 
       {/* MODAL AGREGAR / EDITAR LAPTOP */}
       {isModalOpen && (
@@ -905,6 +1610,31 @@ export default function CatalogView({
                   ))}
                 </select>
               </div>
+
+              {/* Control de Visibilidad para Vendedores (Solo Administrador) */}
+              {isAdmin && (
+                <label className={`p-3 rounded-xl border flex items-start space-x-2.5 cursor-pointer transition-colors ${
+                  formData.visible_vendedores === false
+                    ? 'bg-violet-50 border-violet-300 text-violet-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100/70'
+                }`}>
+                  <input
+                    type="checkbox"
+                    checked={formData.visible_vendedores === false}
+                    onChange={(e) => setFormData({ ...formData, visible_vendedores: !e.target.checked })}
+                    className="mt-0.5 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  <div className="text-[11px] leading-tight">
+                    <span className="font-extrabold flex items-center space-x-1 text-xs">
+                      <EyeOff className="w-3.5 h-3.5 text-violet-600" />
+                      <span>Ocultar a Vendedores (Solo visible para Administrador)</span>
+                    </span>
+                    <span className="block text-slate-500 mt-0.5">
+                      Si está marcado, {editingLaptop ? 'esta laptop' : 'este equipo/lote'} solo aparecerá en tu panel de Administrador y no será visible para vendedores ni en el catálogo público.
+                    </span>
+                  </div>
+                </label>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -950,30 +1680,93 @@ export default function CatalogView({
                 />
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 flex items-center justify-between mb-1">
-                  <span>Número de Serie Único (Serial Number) *</span>
-                  <span className="text-[10px] text-blue-600 font-bold flex items-center space-x-1">
-                    <Lock className="w-3 h-3" />
-                    <span>Correlativo Automático</span>
-                  </span>
-                </label>
-                <div className="relative">
-                  <input 
-                    type="text" 
-                    required
-                    readOnly
-                    placeholder="SN-00001" 
-                    value={formData.numero_serie} 
-                    className="w-full p-2 font-mono font-bold bg-slate-100 border border-slate-300 rounded-xl text-slate-700 cursor-not-allowed select-none"
-                    title="El número de serie es correlativo y asignado automáticamente por el sistema."
-                  />
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+              {!editingLaptop ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">
+                        Cantidad (Lote) *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="1"
+                        required
+                        value={formData.cantidad}
+                        onChange={(e) => setFormData({ ...formData, cantidad: e.target.value })}
+                        onBlur={() => {
+                          const n = parseInt(formData.cantidad, 10);
+                          if (!Number.isFinite(n) || n < 1) {
+                            setFormData(prev => ({ ...prev, cantidad: '1' }));
+                          } else if (n > 100) {
+                            setFormData(prev => ({ ...prev, cantidad: '100' }));
+                          }
+                        }}
+                        className="w-full p-2 bg-blue-50/60 border border-blue-300 rounded-xl font-extrabold text-blue-900 text-center"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="font-bold text-slate-700 flex items-center justify-between mb-1">
+                        <span>{parsedBatchQuantity > 1 ? 'Series Correlativas a Generar' : 'Número de Serie Único *'}</span>
+                        <span className="text-[10px] text-blue-600 font-bold flex items-center space-x-1">
+                          <Lock className="w-3 h-3" />
+                          <span>Automático</span>
+                        </span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          readOnly
+                          value={serialRangePreview}
+                          className="w-full p-2 pr-8 font-mono font-bold bg-slate-100 border border-slate-300 rounded-xl text-slate-700 cursor-not-allowed select-none"
+                          title="Los números de serie son correlativos y asignados automáticamente por el sistema."
+                        />
+                        <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {parsedBatchQuantity > 1 ? (
+                    <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[11px] text-blue-900 flex items-start space-x-2">
+                      <Layers className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <span>
+                        Se crearán <strong>{parsedBatchQuantity} registros individuales</strong> ({serialRangePreview}) con estas mismas especificaciones, precios, custodia y fotografías. En el catálogo público aparecerán agrupados en <strong>1 sola tarjeta</strong> con contador de stock.
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-500">
+                      Si llegaron varias unidades idénticas en un mismo lote, cambia la cantidad (ej. 5 o 10) para crearlas todas en un solo paso.
+                    </p>
+                  )}
                 </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Generado automáticamente por el sistema (ej. SN-00001). No modificable manualmente.
-                </p>
-              </div>
+              ) : (
+                <div>
+                  <label className="font-bold text-slate-700 flex items-center justify-between mb-1">
+                    <span>Número de Serie Único (Serial Number) *</span>
+                    <span className="text-[10px] text-blue-600 font-bold flex items-center space-x-1">
+                      <Lock className="w-3 h-3" />
+                      <span>Correlativo Automático</span>
+                    </span>
+                  </label>
+                  <div className="relative">
+                    <input 
+                      type="text" 
+                      required
+                      readOnly
+                      placeholder="SN-00001" 
+                      value={formData.numero_serie} 
+                      className="w-full p-2 font-mono font-bold bg-slate-100 border border-slate-300 rounded-xl text-slate-700 cursor-not-allowed select-none"
+                      title="El número de serie es correlativo y asignado automáticamente por el sistema."
+                    />
+                    <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Generado automáticamente por el sistema (ej. SN-00001). No modificable manualmente.
+                  </p>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1250,7 +2043,11 @@ export default function CatalogView({
                   type="submit"
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-md shadow-blue-500/20"
                 >
-                  Guardar Laptop
+                  {editingLaptop
+                    ? 'Guardar Cambios'
+                    : parsedBatchQuantity > 1
+                      ? `Registrar ${parsedBatchQuantity} Laptops`
+                      : 'Guardar Laptop'}
                 </button>
               </div>
 

@@ -23,7 +23,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Registrar nueva venta (RESTRINGIDO EXCLUSIVAMENTE AL PERFIL DE ADMINISTRADOR)
+// Registrar nueva venta (Flujo de 2 pasos: Vendedor registra como 'pendiente', Administrador confirma o registra directamente)
 router.post('/', async (req, res) => {
   try {
     // Quién pide la venta: solo el usuario del token (no campos del navegador)
@@ -32,22 +32,24 @@ router.post('/', async (req, res) => {
 
     const db = require('../db');
     if (requestingUserId) {
-      const uRes = await db.query('SELECT rol FROM usuarios WHERE id = $1', [requestingUserId]);
+      const uRes = await db.query('SELECT rol, activo FROM usuarios WHERE id = $1', [requestingUserId]);
       if (uRes.rows.length > 0) {
+        if (uRes.rows[0].activo === false) {
+          return res.status(403).json({ error: 'Tu usuario se encuentra inactivo y no puede registrar operaciones.' });
+        }
         userRole = uRes.rows[0].rol;
       }
     }
 
-    // Control de acceso RBAC: Solo perfil Administrador puede registrar ventas
-    if (userRole !== 'admin') {
-      return res.status(403).json({ 
-        error: 'Permiso denegado. La función de registrar ventas está restringida exclusivamente para el perfil de Administrador. El vendedor cuenta con permisos de solo lectura.' 
+    if (userRole !== 'admin' && userRole !== 'vendedor') {
+      return res.status(403).json({
+        error: 'Permiso denegado. Solo vendedores activos o el administrador pueden registrar ventas.'
       });
     }
 
     const currentUser = {
       id: parseInt(requestingUserId || '1', 10),
-      rol: 'admin'
+      rol: userRole
     };
 
     const sale = await SalesService.registerSale(req.body, currentUser);

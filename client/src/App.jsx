@@ -64,6 +64,7 @@ export function App() {
 
   // Abrir modal de nueva venta o nueva liquidación automáticamente
   const [openNewSaleModal, setOpenNewSaleModal] = useState(false);
+  const [salesInitialEstadoFilter, setSalesInitialEstadoFilter] = useState('');
   const [openNewLiquidationModal, setOpenNewLiquidationModal] = useState(false);
 
   // Estado del menú lateral en dispositivos móviles
@@ -339,7 +340,7 @@ export function App() {
         throw new Error(data.error || 'Error actualizando estado');
       }
       await refreshAllData();
-      return { success: true };
+      return { success: true, data };
     } catch (err) {
       alert(err.message);
       return { success: false };
@@ -365,7 +366,7 @@ export function App() {
         throw new Error(data.error || 'Error al eliminar la venta');
       }
       await refreshAllData();
-      return { success: true };
+      return { success: true, data };
     } catch (err) {
       alert(err.message);
       return { success: false };
@@ -388,7 +389,7 @@ export function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al guardar equipo');
       await refreshAllData();
-      return { success: true };
+      return { success: true, data };
     } catch (err) {
       alert(err.message);
       return { success: false };
@@ -426,7 +427,7 @@ export function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error registrando gasto');
       await refreshAllData();
-      return { success: true };
+      return { success: true, data };
     } catch (err) {
       alert(err.message);
       return { success: false };
@@ -438,6 +439,11 @@ export function App() {
   const effectiveTab = (currentUser?.rol === 'vendedor' && ADMIN_ONLY_TABS.includes(activeTab))
     ? 'mi-portal'
     : activeTab;
+
+  // Cantidad de ventas pendientes de confirmación (2 pasos)
+  const pendingSalesCount = currentUser?.rol === 'admin'
+    ? sales.filter(s => s.estado === 'pendiente').length
+    : sales.filter(s => s.estado === 'pendiente' && String(s.vendedor_id) === String(currentUser?.id)).length;
 
   // 0. Si la ruta es el catálogo público (/catalogo o /catalog), servir de inmediato sin requerir login
   if (isPublicRoute) {
@@ -495,6 +501,7 @@ export function App() {
           isOpen={isSidebarOpen}
           onClose={() => setIsSidebarOpen(false)}
           vendorMetrics={vendorMetrics}
+          pendingSalesCount={pendingSalesCount}
           onLogout={handleLogout}
         />
 
@@ -507,8 +514,12 @@ export function App() {
               currentUser.rol === 'admin' ? (
                 <DashboardView
                   metrics={dashboardMetrics}
+                  pendingSalesCount={pendingSalesCount}
                   onGoToTab={(tab) => {
-                    if (tab === 'ventas' || tab === 'ventas-nueva' || tab === 'sales') {
+                    if (tab === 'ventas-pendientes') {
+                      setSalesInitialEstadoFilter('pendiente');
+                      setActiveTab('ventas');
+                    } else if (tab === 'ventas' || tab === 'ventas-nueva' || tab === 'sales') {
                       setActiveTab('ventas');
                       setOpenNewSaleModal(true);
                     } else if (tab === 'liquidaciones-crear') {
@@ -574,6 +585,8 @@ export function App() {
                 onRefresh={refreshAllData}
                 initialOpenModal={openNewSaleModal}
                 onResetOpenModal={() => setOpenNewSaleModal(false)}
+                initialEstadoFilter={salesInitialEstadoFilter}
+                onResetEstadoFilter={() => setSalesInitialEstadoFilter('')}
               />
             )}
 

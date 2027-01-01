@@ -33,6 +33,9 @@ export default function VendorPortalView({
 
   // Laptops bajo la custodia física del vendedor
   const myLaptopsInStock = laptops.filter(l => l.responsable_id === currentUser.id && l.estado === 'disponible');
+  const myPendingSales = sales.filter(s =>
+    String(s.vendedor_id) === String(currentUser.id) && s.estado === 'pendiente'
+  );
   const myLaptopsSoldByOthers = sales.filter(s => 
     s.responsable_laptop_id === currentUser.id && 
     s.vendedor_id !== currentUser.id &&
@@ -78,19 +81,13 @@ export default function VendorPortalView({
               <p className="text-xs sm:text-sm mt-1 text-slate-700 leading-relaxed">
                 {motivationAlert.message}
               </p>
-              <div className="mt-3 flex items-center space-x-3">
-                {currentUser?.rol === 'admin' ? (
-                  <button
-                    onClick={onNewSaleClick}
-                    className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition-colors"
-                  >
-                    Registrar Laptop Vendida Ahora
-                  </button>
-                ) : (
-                  <span className="px-3 py-1 bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold">
-                    📌 Las ventas son aprobadas y registradas por Administración
-                  </span>
-                )}
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  onClick={onNewSaleClick}
+                  className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition-colors"
+                >
+                  {currentUser?.rol === 'admin' ? 'Registrar Laptop Vendida Ahora' : 'Registrar Venta (Enviar a Validación)'}
+                </button>
                 <span className="text-xs text-amber-900/80 font-medium">
                   Solo {motivationAlert.unitsRemaining} unidad{motivationAlert.unitsRemaining > 1 ? 'es' : ''} más para desbloquearlo.
                 </span>
@@ -109,7 +106,15 @@ export default function VendorPortalView({
             <p className="text-xs text-slate-500">Tus ingresos se calculan 100% sobre tus ventas y negociaciones.</p>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!vendorMetrics.isClosed && onNewSaleClick && (
+              <button
+                onClick={onNewSaleClick}
+                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors"
+              >
+                + Registrar Venta
+              </button>
+            )}
             {vendorMetrics.isClosed && (
               <span className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-emerald-300 text-xs font-bold">
                 🔒 Periodo Sellado
@@ -125,6 +130,16 @@ export default function VendorPortalView({
             </div>
           </div>
         </div>
+
+        {/* Aviso de ventas del vendedor pendientes de confirmación por el Administrador */}
+        {myPendingSales.length > 0 && (
+          <div className="mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 flex items-center space-x-2 text-xs">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Tienes <strong>{myPendingSales.length} {myPendingSales.length === 1 ? 'venta pendiente' : 'ventas pendientes'}</strong> de confirmación por el Administrador. Se sumarán a tus unidades y comisiones en cuanto sean aprobadas.
+            </span>
+          </div>
+        )}
 
         {/* 3 Indicadores Clave del Vendedor */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">

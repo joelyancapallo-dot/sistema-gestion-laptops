@@ -35,6 +35,108 @@ function sanitizePublicLaptop(row) {
   };
 }
 
+function normalizeSpecText(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildPublicGroupKey(item) {
+  return [
+    normalizeSpecText(item.marca),
+    normalizeSpecText(item.modelo),
+    normalizeSpecText(item.condicion),
+    normalizeSpecText(item.procesador),
+    normalizeSpecText(item.ram),
+    normalizeSpecText(item.almacenamiento),
+    normalizeSpecText(item.pantalla),
+    item.en_oferta ? 'oferta' : 'normal',
+    Number(item.precio_vigente || 0).toFixed(2),
+    Number(item.precio_sugerido || 0).toFixed(2)
+  ].join('|');
+}
+
+function mergeGroupImages(units) {
+  const seenUrls = new Set();
+  const merged = [];
+
+  for (const unit of units) {
+    const imgs = Array.isArray(unit.imagenes) && unit.imagenes.length > 0
+      ? unit.imagenes
+      : (unit.foto_portada ? [{ id: `cover-${unit.id}`, url: unit.foto_portada, es_portada: true, orden: 0 }] : []);
+
+    for (const img of imgs) {
+      if (!img?.url || seenUrls.has(img.url)) continue;
+      seenUrls.add(img.url);
+      merged.push(img);
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Agrupa unidades idénticas por modelo, especificaciones y precio vigente para el catálogo público.
+ * En base de datos cada laptop sigue siendo un registro individual con su propio número de serie.
+ */
+function groupPublicCatalogLaptops(sanitizedLaptops) {
+  const groupsMap = new Map();
+
+  for (const item of sanitizedLaptops) {
+    const key = buildPublicGroupKey(item);
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, []);
+    }
+    groupsMap.get(key).push(item);
+  }
+
+  const grouped = [];
+
+  for (const units of groupsMap.values()) {
+    const stockDisponible = units.filter(u => u.estado === 'disponible').length;
+    const stockReservado = units.filter(u => u.estado === 'reservada').length;
+    const stockTotal = units.length;
+
+    // Preferir como representante una unidad disponible con fotografía (y la más reciente)
+    const sortedForRep = [...units].sort((a, b) => {
+      const aDisp = a.estado === 'disponible' ? 1 : 0;
+      const bDisp = b.estado === 'disponible' ? 1 : 0;
+      if (bDisp !== aDisp) return bDisp - aDisp;
+
+      const aHasPhoto = (a.foto_portada || (a.imagenes && a.imagenes.length > 0)) ? 1 : 0;
+      const bHasPhoto = (b.foto_portada || (b.imagenes && b.imagenes.length > 0)) ? 1 : 0;
+      if (bHasPhoto !== aHasPhoto) return bHasPhoto - aHasPhoto;
+
+      return (b.id || 0) - (a.id || 0);
+    });
+
+    const rep = sortedForRep[0];
+    const maxId = Math.max(...units.map(u => Number(u.id) || 0));
+    const mergedImages = mergeGroupImages(sortedForRep);
+    const coverPhoto =
+      rep.foto_portada ||
+      mergedImages.find(img => img.es_portada)?.url ||
+      mergedImages[0]?.url ||
+      null;
+
+    grouped.push({
+      ...rep,
+      id: maxId || rep.id,
+      estado: stockDisponible > 0 ? 'disponible' : 'reservada',
+      foto_portada: coverPhoto,
+      imagenes: mergedImages,
+      stock_disponible: stockDisponible,
+      stock_reservado: stockReservado,
+      stock_total: stockTotal
+    });
+  }
+
+  // Conservar orden más reciente primero por defecto
+  grouped.sort((a, b) => (b.id || 0) - (a.id || 0));
+  return grouped;
+}
+
 /**
  * Endpoint Público: Listado de Laptops Disponibles para Clientes
  * Seguridad: Solo devuelve campos estrictamente comerciales y públicos.
@@ -44,7 +146,7 @@ router.get('/catalog', async (req, res) => {
   try {
     await LiquidationService.syncStates(db);
     const peruToday = LiquidationService.getPeruToday();
-    const { marca, condicion, search } = req.query;
+    const { marca, condicion, search, grouped } = req.query;
 
     let query = `
       SELECT 
@@ -97,6 +199,7 @@ router.get('/catalog', async (req, res) => {
       ) active_liq ON TRUE
       WHERE l.estado IN ('disponible', 'reservada')
         AND COALESCE(l.publicado, TRUE) = TRUE
+        AND COALESCE(l.visible_vendedores, TRUE) = TRUE
     `;
 
     const params = [peruToday];
@@ -126,11 +229,25 @@ router.get('/catalog', async (req, res) => {
 
     const result = await db.query(query, params);
     const sanitizedLaptops = result.rows.map(sanitizePublicLaptop);
+    const shouldGroup = grouped !== 'false';
+    const responseLaptops = shouldGroup
+      ? groupPublicCatalogLaptops(sanitizedLaptops)
+      : sanitizedLaptops.map(item => ({
+          ...item,
+          stock_disponible: item.estado === 'disponible' ? 1 : 0,
+          stock_reservado: item.estado === 'reservada' ? 1 : 0,
+          stock_total: 1
+        }));
+
+    const totalDisponibles = sanitizedLaptops.filter(l => l.estado === 'disponible').length;
 
     res.json({
       success: true,
-      total: sanitizedLaptops.length,
-      laptops: sanitizedLaptops
+      grouped: shouldGroup,
+      total: responseLaptops.length,
+      total_unidades: sanitizedLaptops.length,
+      total_disponibles: totalDisponibles,
+      laptops: responseLaptops
     });
   } catch (err) {
     console.error('Error al consultar catálogo público:', err);
@@ -199,6 +316,7 @@ router.get('/catalog/:id', async (req, res) => {
       WHERE l.id = $1
         AND l.estado IN ('disponible', 'reservada')
         AND COALESCE(l.publicado, TRUE) = TRUE
+        AND COALESCE(l.visible_vendedores, TRUE) = TRUE
       LIMIT 1;
     `, [id, peruToday]);
 
