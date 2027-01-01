@@ -24,11 +24,14 @@ app.use(express.json());
 // Toda la API exige sesión (token JWT), salvo el login y la ruta de salud.
 // Va montado en '/api' para que Express compare las rutas igual que en los
 // routers de abajo (sin distinguir mayúsculas).
-const { authMiddleware, requireRole } = require('./middleware/authMiddleware');
+const { authMiddleware, requireRole, ocultarCostos } = require('./middleware/authMiddleware');
 const RUTAS_PUBLICAS = new Set(['/auth/login', '/health']);
 app.use('/api', (req, res, next) =>
   (RUTAS_PUBLICAS.has(req.path.toLowerCase()) || req.path.toLowerCase().startsWith('/public')) ? next() : authMiddleware(req, res, next)
 );
+
+// El vendedor nunca recibe costos ni ganancias del negocio
+app.use('/api', ocultarCostos);
 
 // Acciones solo del Administrador (el vendedor solo consulta; sus pantallas
 // no usan estas rutas). Las demás rutas de admin ya lo comprueban dentro.

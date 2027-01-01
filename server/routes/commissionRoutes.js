@@ -171,6 +171,21 @@ router.post('/close-period', async (req, res) => {
       }
     }
 
+    // Con el periodo sellado ya no se puede confirmar ni rechazar una venta
+    // pendiente, y su laptop quedaría bloqueada: se resuelven antes de cerrar.
+    const pendientesRes = await client.query(`
+      SELECT codigo_venta FROM ventas
+      WHERE COALESCE(periodo_contable, TO_CHAR(fecha_venta, 'YYYY-MM')) = $1
+        AND estado = 'pendiente'
+      ORDER BY id;
+    `, [targetMonth]);
+    if (pendientesRes.rows.length > 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: `No se puede cerrar ${targetMonth}: hay ${pendientesRes.rows.length} venta(s) pendiente(s) (${pendientesRes.rows.map((v) => v.codigo_venta).join(', ')}). Confírmalas o recházalas en Registro de Ventas y vuelve a cerrar.`
+      });
+    }
+
     // Obtener reglas activas actuales para el snapshot histórico inmutable
     const activeRules = await CommissionService.getActiveRules(client);
 

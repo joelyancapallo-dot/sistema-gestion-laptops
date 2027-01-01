@@ -58,7 +58,25 @@ function requireRole(...allowedRoles) {
   };
 }
 
+// Costos, gastos y ganancias del negocio: solo los ve el Administrador.
+const CAMPOS_INTERNOS = /^(costo|ganancia|gastos?_|gastos?[A-Z]|total_?(costo|gasto|ganancia)|totalBusiness)/i;
+
+/**
+ * Quita los campos internos de toda respuesta JSON que no sea para el
+ * Administrador, venga de la ruta que venga.
+ */
+function ocultarCostos(req, res, next) {
+  if (req.user && req.user.rol !== 'admin') {
+    const json = res.json.bind(res);
+    res.json = (datos) => json(datos === undefined ? datos : JSON.parse(
+      JSON.stringify(datos, (campo, valor) => (CAMPOS_INTERNOS.test(campo) ? undefined : valor))
+    ));
+  }
+  next();
+}
+
 module.exports = {
+  ocultarCostos,
   authMiddleware,
   requireRole,
   JWT_SECRET
