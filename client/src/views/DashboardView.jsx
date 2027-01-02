@@ -11,7 +11,8 @@ import {
   Calendar,
   AlertTriangle,
   CheckCircle2,
-  Tag
+  Tag,
+  Wallet
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -52,7 +53,8 @@ export default function DashboardView({ metrics, pendingSalesCount = 0, onGoToTa
     metaGlobalLaptops,
     porcentajeCumplimientoMeta,
     evolucionDiaria = [],
-    vendorPerformances = []
+    vendorPerformances = [],
+    inventarioCapital = null
   } = metrics;
 
   return (
@@ -206,6 +208,131 @@ export default function DashboardView({ metrics, pendingSalesCount = 0, onGoToTa
         </div>
 
       </div>
+
+      {/* Bloque Exclusivo Admin: Capital Invertido en Inventario Actual (Desglosado en 3 Indicadores) */}
+      {inventarioCapital && (
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center space-x-2.5">
+              <div className="p-2 rounded-xl bg-slate-900 text-emerald-400">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Capital Invertido en Laptops (Inventario Actual)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Desglose separado entre precio pagado al distribuidor, gastos adicionales y costo total invertido en {inventarioCapital.unidadesEnStock} {inventarioCapital.unidadesEnStock === 1 ? 'laptop' : 'laptops'} en stock.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onGoToTab('catalogo')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors self-start sm:self-auto cursor-pointer"
+            >
+              Ver Inventario ({inventarioCapital.unidadesEnStock} uds.) →
+            </button>
+          </div>
+
+          {/* 3 Indicadores Financieros Separados */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* 1. Capital Base (Precio de compra) */}
+            <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200/80 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-800">
+                  1. Capital Base
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                  Precio de compra
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-blue-950 mt-2">
+                {formatCurrency(inventarioCapital.costoAdquisicionStock)}
+              </div>
+              <p className="text-[11px] text-blue-900/80 mt-1.5 leading-snug">
+                Únicamente dinero pagado al distribuidor por las {inventarioCapital.unidadesEnStock} laptops en stock (sin fletes, envíos ni costos extra).
+              </p>
+            </div>
+
+            {/* 2. Gastos de Adquisición (Costos extra) */}
+            <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/90 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                  2. Gastos de Adquisición
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
+                  Costos extra
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-amber-950 mt-2">
+                {formatCurrency(inventarioCapital.gastosAdquisicionStock)}
+              </div>
+              <p className="text-[11px] text-amber-900/85 mt-1.5 leading-snug">
+                Suma de gastos adicionales asociados al stock (envíos, logística, embalaje, repuestos o mejoras).
+              </p>
+            </div>
+
+            {/* 3. Capital Total Invertido (Costo total) */}
+            <div className="p-4 rounded-xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white shadow-sm flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  3. Capital Total Invertido
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/15 text-white">
+                  Costo total
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black mt-2">
+                {formatCurrency(inventarioCapital.capitalInvertidoStock)}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-1.5 space-y-0.5">
+                <div>
+                  Capital Base + Gastos ({inventarioCapital.unidadesDisponibles} disp. · {inventarioCapital.unidadesReservadas} reserv.)
+                </div>
+                {inventarioCapital.unidadesOcultasAdmin > 0 && (
+                  <div className="text-violet-300 font-semibold">
+                    🔒 {inventarioCapital.unidadesOcultasAdmin} Solo Admin: {formatCurrency(inventarioCapital.capitalSoloAdminStock)}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Fila Complementaria: Proyección de Venta e Inversión Histórica */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Valor de Venta del Stock</span>
+                <span className="font-extrabold text-sm text-blue-700">{formatCurrency(inventarioCapital.valorMinimoStock)}</span>
+                <span className="block text-[10px] text-slate-500">
+                  Mínimo · Sugerido: <strong>{formatCurrency(inventarioCapital.valorSugeridoStock)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200/70 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-emerald-700 block">Ganancia Base en Stock</span>
+                <span className="font-extrabold text-sm text-emerald-800">+{formatCurrency(inventarioCapital.gananciaBaseProyectadaStock)}</span>
+                <span className="block text-[10px] text-emerald-800/80">
+                  Margen estimado sobre costo total
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Inversión Histórica Total ({inventarioCapital.totalUnidadesHistoricas} uds.)</span>
+                <span className="font-extrabold text-sm text-slate-900">{formatCurrency(inventarioCapital.inversionHistoricaTotal)}</span>
+                <span className="block text-[10px] text-slate-500">
+                  Base: {formatCurrency(inventarioCapital.costoAdquisicionHistorico)} + Gastos: {formatCurrency(inventarioCapital.gastosAdquisicionHistorico)}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Fila Secundaria: Desglose de Pagos a Vendedores & Top Vendedor */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

@@ -166,6 +166,57 @@ class ReportService {
 
     const evolucionDiaria = Object.values(dailyMap).sort((a, b) => a.fecha.localeCompare(b.fecha));
 
+    // 8. Capital invertido en inventario actual (tiempo real sobre toda la tabla laptops)
+    const invCapRes = await db.query(`
+      SELECT
+        COUNT(*) FILTER (WHERE estado IN ('disponible', 'reservada'))::int AS unidades_en_stock,
+        COUNT(*) FILTER (WHERE estado = 'disponible')::int AS unidades_disponibles,
+        COUNT(*) FILTER (WHERE estado = 'reservada')::int AS unidades_reservadas,
+        COUNT(*) FILTER (WHERE estado = 'vendida')::int AS unidades_vendidas,
+        COUNT(*)::int AS total_unidades_historicas,
+        COUNT(*) FILTER (WHERE estado IN ('disponible', 'reservada') AND COALESCE(visible_vendedores, TRUE) = FALSE)::int AS unidades_ocultas_admin,
+        COUNT(*) FILTER (WHERE estado IN ('disponible', 'reservada') AND costo_adquisicion IS NULL)::int AS unidades_sin_costo,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0) + COALESCE(gastos_adquisicion, 0)) FILTER (WHERE estado IN ('disponible', 'reservada')), 0) AS capital_invertido_stock,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0)) FILTER (WHERE estado IN ('disponible', 'reservada')), 0) AS costo_adquisicion_stock,
+        COALESCE(SUM(COALESCE(gastos_adquisicion, 0)) FILTER (WHERE estado IN ('disponible', 'reservada')), 0) AS gastos_adquisicion_stock,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0) + COALESCE(gastos_adquisicion, 0)) FILTER (WHERE estado IN ('disponible', 'reservada') AND COALESCE(visible_vendedores, TRUE) = FALSE), 0) AS capital_solo_admin_stock,
+        COALESCE(SUM(COALESCE(precio_minimo, 0)) FILTER (WHERE estado IN ('disponible', 'reservada')), 0) AS valor_minimo_stock,
+        COALESCE(SUM(COALESCE(precio_sugerido, 0)) FILTER (WHERE estado IN ('disponible', 'reservada')), 0) AS valor_sugerido_stock,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0) + COALESCE(gastos_adquisicion, 0)) FILTER (WHERE estado = 'vendida'), 0) AS capital_en_vendidas,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0)), 0) AS costo_adquisicion_historico,
+        COALESCE(SUM(COALESCE(gastos_adquisicion, 0)), 0) AS gastos_adquisicion_historico,
+        COALESCE(SUM(COALESCE(costo_adquisicion, 0) + COALESCE(gastos_adquisicion, 0)), 0) AS inversion_historica_total
+      FROM laptops;
+    `);
+    const invRow = invCapRes.rows[0] || {};
+    const costoAdquisicionStock = Math.round(parseFloat(invRow.costo_adquisicion_stock || 0) * 100) / 100;
+    const gastosAdquisicionStock = Math.round(parseFloat(invRow.gastos_adquisicion_stock || 0) * 100) / 100;
+    const capitalInvertidoStock = Math.round(parseFloat(invRow.capital_invertido_stock || 0) * 100) / 100;
+    const valorMinimoStock = Math.round(parseFloat(invRow.valor_minimo_stock || 0) * 100) / 100;
+    const valorSugeridoStock = Math.round(parseFloat(invRow.valor_sugerido_stock || 0) * 100) / 100;
+    const gananciaBaseProyectadaStock = Math.round((valorMinimoStock - capitalInvertidoStock) * 100) / 100;
+
+    const inventarioCapital = {
+      unidadesEnStock: parseInt(invRow.unidades_en_stock || 0, 10),
+      unidadesDisponibles: parseInt(invRow.unidades_disponibles || 0, 10),
+      unidadesReservadas: parseInt(invRow.unidades_reservadas || 0, 10),
+      unidadesVendidas: parseInt(invRow.unidades_vendidas || 0, 10),
+      totalUnidadesHistoricas: parseInt(invRow.total_unidades_historicas || 0, 10),
+      unidadesOcultasAdmin: parseInt(invRow.unidades_ocultas_admin || 0, 10),
+      unidadesSinCosto: parseInt(invRow.unidades_sin_costo || 0, 10),
+      capitalInvertidoStock,
+      costoAdquisicionStock,
+      gastosAdquisicionStock,
+      capitalSoloAdminStock: Math.round(parseFloat(invRow.capital_solo_admin_stock || 0) * 100) / 100,
+      valorMinimoStock,
+      valorSugeridoStock,
+      gananciaBaseProyectadaStock,
+      capitalEnVendidas: Math.round(parseFloat(invRow.capital_en_vendidas || 0) * 100) / 100,
+      costoAdquisicionHistorico: Math.round(parseFloat(invRow.costo_adquisicion_historico || 0) * 100) / 100,
+      gastosAdquisicionHistorico: Math.round(parseFloat(invRow.gastos_adquisicion_historico || 0) * 100) / 100,
+      inversionHistoricaTotal: Math.round(parseFloat(invRow.inversion_historica_total || 0) * 100) / 100
+    };
+
     return {
       monthYear: targetMonth,
       activePeriod,
@@ -190,7 +241,8 @@ class ReportService {
       metaGlobalLaptops,
       porcentajeCumplimientoMeta,
       evolucionDiaria,
-      vendorPerformances
+      vendorPerformances,
+      inventarioCapital
     };
   }
 

@@ -29,7 +29,8 @@ import {
   Layers,
   LayoutGrid,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Wallet
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import ImageGalleryModal from '../components/ImageGalleryModal';
@@ -538,6 +539,48 @@ export default function CatalogView({
     [laptops]
   );
 
+  // Resumen financiero del capital invertido en inventario (Exclusivo Administrador)
+  const inventoryCapitalStats = useMemo(() => {
+    if (!isAdmin) return null;
+    const sumBase = (list) =>
+      list.reduce((acc, l) => acc + parseFloat(l.costo_adquisicion || 0), 0);
+    const sumGastos = (list) =>
+      list.reduce((acc, l) => acc + parseFloat(l.gastos_adquisicion || 0), 0);
+
+    const inStock = laptops.filter(l => l.estado === 'disponible' || l.estado === 'reservada');
+    const sold = laptops.filter(l => l.estado === 'vendida');
+    const hiddenInStock = inStock.filter(l => l.visible_vendedores === false);
+
+    const capitalBaseStock = Math.round(sumBase(inStock) * 100) / 100;
+    const gastosAdqStock = Math.round(sumGastos(inStock) * 100) / 100;
+    const capitalStock = Math.round((capitalBaseStock + gastosAdqStock) * 100) / 100;
+    const capitalHiddenStock = Math.round((sumBase(hiddenInStock) + sumGastos(hiddenInStock)) * 100) / 100;
+    const capitalVendidas = Math.round((sumBase(sold) + sumGastos(sold)) * 100) / 100;
+    const capitalHistorico = Math.round((capitalStock + capitalVendidas) * 100) / 100;
+    const valorMinimoStock = Math.round(inStock.reduce((acc, l) => acc + parseFloat(l.precio_minimo || 0), 0) * 100) / 100;
+    const valorSugeridoStock = Math.round(inStock.reduce((acc, l) => acc + parseFloat(l.precio_sugerido || 0), 0) * 100) / 100;
+    const gananciaBaseStock = Math.round((valorMinimoStock - capitalStock) * 100) / 100;
+    const sinCostoCount = inStock.filter(
+      l => l.costo_adquisicion === undefined || l.costo_adquisicion === null || String(l.costo_adquisicion).trim() === ''
+    ).length;
+
+    return {
+      inStockCount: inStock.length,
+      soldCount: sold.length,
+      hiddenInStockCount: hiddenInStock.length,
+      capitalBaseStock,
+      gastosAdqStock,
+      capitalStock,
+      capitalHiddenStock,
+      capitalVendidas,
+      capitalHistorico,
+      valorMinimoStock,
+      valorSugeridoStock,
+      gananciaBaseStock,
+      sinCostoCount
+    };
+  }, [isAdmin, laptops]);
+
   // Filtrado y ordenación de laptops
   const filteredLaptops = laptops
     .filter(l => {
@@ -580,6 +623,17 @@ export default function CatalogView({
           return (b.id || 0) - (a.id || 0);
       }
     });
+
+  const filteredCapitalBreakdown = useMemo(() => {
+    if (!isAdmin) return { base: 0, gastos: 0, total: 0 };
+    const base = Math.round(filteredLaptops.reduce((acc, l) => acc + parseFloat(l.costo_adquisicion || 0), 0) * 100) / 100;
+    const gastos = Math.round(filteredLaptops.reduce((acc, l) => acc + parseFloat(l.gastos_adquisicion || 0), 0) * 100) / 100;
+    return {
+      base,
+      gastos,
+      total: Math.round((base + gastos) * 100) / 100
+    };
+  }, [isAdmin, filteredLaptops]);
 
   // Agrupación opcional por modelo/especificaciones para vista compacta en inventario interno
   const groupedLaptops = useMemo(() => {
@@ -733,6 +787,112 @@ export default function CatalogView({
           </button>
         )}
       </div>
+
+      {/* Resumen de Capital Invertido en Inventario (Exclusivo Administrador - 3 Indicadores Separados) */}
+      {isAdmin && inventoryCapitalStats && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* 1. Capital Base (Precio de compra) */}
+            <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200/90 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-800">
+                  1. Capital Base
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                  Precio de compra
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-black text-blue-950 mt-1.5">
+                {formatCurrency(inventoryCapitalStats.capitalBaseStock)}
+              </div>
+              <div className="text-[11px] text-blue-900/80 mt-1 space-y-0.5">
+                <div>Pagado al distribuidor ({inventoryCapitalStats.inStockCount} laptops en stock, sin gastos extra)</div>
+                {hasActiveFilters && (
+                  <div className="text-blue-700 font-bold">
+                    Filtro actual ({filteredLaptops.length} uds.): {formatCurrency(filteredCapitalBreakdown.base)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 2. Gastos de Adquisición (Costos extra) */}
+            <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/90 shadow-xs flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">
+                  2. Gastos de Adquisición
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
+                  Costos extra
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-black text-amber-950 mt-1.5">
+                {formatCurrency(inventoryCapitalStats.gastosAdqStock)}
+              </div>
+              <div className="text-[11px] text-amber-900/85 mt-1 space-y-0.5">
+                <div>Envíos, fletes, embalaje, logística o mejoras adicionales del stock</div>
+                {hasActiveFilters && (
+                  <div className="text-amber-800 font-bold">
+                    Filtro actual ({filteredLaptops.length} uds.): {formatCurrency(filteredCapitalBreakdown.gastos)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 3. Capital Total Invertido (Costo total) */}
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white shadow-sm flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  3. Capital Total Invertido
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/15 text-white flex items-center space-x-1">
+                  <Wallet className="w-3 h-3 text-emerald-300" />
+                  <span>Costo total</span>
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-black mt-1.5">
+                {formatCurrency(inventoryCapitalStats.capitalStock)}
+              </div>
+              <div className="text-[11px] text-slate-300 mt-1 space-y-0.5">
+                <div>Capital Base + Gastos de Adquisición ({inventoryCapitalStats.inStockCount} uds. en stock)</div>
+                {inventoryCapitalStats.hiddenInStockCount > 0 && (
+                  <div className="text-violet-300 font-semibold">
+                    🔒 {inventoryCapitalStats.hiddenInStockCount} Solo Admin: {formatCurrency(inventoryCapitalStats.capitalHiddenStock)}
+                  </div>
+                )}
+                {hasActiveFilters && (
+                  <div className="text-emerald-300 font-bold">
+                    Filtro actual ({filteredLaptops.length} uds.): {formatCurrency(filteredCapitalBreakdown.total)}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tira compacta de Valor de Venta y Ganancia Base */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between">
+              <span className="text-slate-500 font-semibold">Valor de Venta Stock (Mín / Sug):</span>
+              <span className="font-extrabold text-blue-700">
+                {formatCurrency(inventoryCapitalStats.valorMinimoStock)}{' '}
+                <span className="text-slate-400 font-medium">/ {formatCurrency(inventoryCapitalStats.valorSugeridoStock)}</span>
+              </span>
+            </div>
+            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between">
+              <span className="text-emerald-800 font-semibold">Ganancia Base Proyectada:</span>
+              <span className="font-black text-emerald-800">
+                +{formatCurrency(inventoryCapitalStats.gananciaBaseStock)}
+                {inventoryCapitalStats.sinCostoCount > 0 && (
+                  <span className="ml-1 text-[10px] text-amber-700">(⚠️ {inventoryCapitalStats.sinCostoCount} sin costo)</span>
+                )}
+              </span>
+            </div>
+            <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between">
+              <span className="text-slate-500 font-semibold">Inversión Histórica Total ({laptops.length} uds.):</span>
+              <span className="font-extrabold text-slate-900">{formatCurrency(inventoryCapitalStats.capitalHistorico)}</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Filtros y Ordenación */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3 text-xs">
